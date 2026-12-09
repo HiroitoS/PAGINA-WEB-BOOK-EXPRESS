@@ -872,8 +872,11 @@ class DistributionPreparationTests(TestCase):
             }, format="json",
         )
         self.assertEqual(arrival.status_code, 200, arrival.data)
+        dispatch_lines = arrival.data["lines"]
+        self.assertGreater(len(dispatch_lines), 1)
+        delivered_total = sum(row["quantity"] for row in dispatch_lines)
+        line = dispatch_lines[0]
         # El recuento y hallazgo posterior son eventos auditables sin stock ficticio.
-        line = arrival.data["lines"][0]
         difference_url = self.endpoint(operation_id, "registrar-diferencia-cierre")
         report_payload = {
             "idempotency_key": str(uuid4()),
@@ -937,13 +940,16 @@ class DistributionPreparationTests(TestCase):
         preparation_payload = {
             "idempotency_key": prepare_key,
             "reason": "Preparación documentada de sobrantes de feria",
-            "lines": [{"line_id": line["id"], "quantity": 2}],
+            "lines": [{"line_id": line["id"], "quantity": 3}],
         }
         transfer_before_preparing = StockTransfer.objects.count()
         prep = client.post(prepare_url, preparation_payload, format="json")
         self.assertEqual(prep.status_code, 201, prep.data)
         self.assertRegex(prep.data["internal_return_number"], r"^BE-RI-[0-9]{7}$")
         self.assertEqual(len(prep.data["internal_return_plans"]), 1)
+        self.assertEqual(
+            prep.data["internal_return_plans"][0]["lines"], preparation_payload["lines"],
+        )
         self.assertEqual(StockTransfer.objects.count(), transfer_before_preparing)
         self.assertEqual(posiciones_lotes(self.entries), before)
         repeated_prep = client.post(prepare_url, preparation_payload, format="json")
@@ -997,15 +1003,21 @@ class DistributionPreparationTests(TestCase):
         self.assertEqual(after[(entry_id, self.main.pk)], main_before + 2)
         self.assertEqual(after[(entry_id, self.fair.pk)], fair_before - 2)
         summary = posted.data["reconciliation"]
-        self.assertEqual(summary["delivered"], sum(row["quantity"] for row in arrival.data["lines"]))
+        self.assertEqual(summary["delivered"], delivered_total)
         self.assertEqual(summary["returned"], 2)
         receipt = posted.data["fair_returns"][-1]
         self.assertTrue(receipt["receipt_number"].startswith("BE-RC-"))
-        self.assertEqual(sum(line["quantity"] for line in receipt["details"]), 2)
+        self.assertEqual(
+            [(row["line_id"], row["quantity"]) for row in receipt["details"]],
+            [(line["id"], 2)],
+        )
+        self.assertEqual(
+            posted.data["internal_return_plans"], prep.data["internal_return_plans"],
+        )
         self.assertEqual(receipt["source_document"], posted.data["document_number"])
         self.assertTrue(receipt["reason"])
         self.assertEqual(receipt["received_by"], "Responsable Almacen")
-        self.assertEqual(summary["not_returned"], sum(row["quantity"] for row in arrival.data["lines"]) - 2)
+        self.assertEqual(summary["not_returned"], delivered_total - 2)
         self.assertIsNone(summary["sold"])
         self.assertIsNone(summary["difference"])
         self.assertEqual(summary["status"], "sales_not_integrated")
