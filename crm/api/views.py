@@ -3609,6 +3609,9 @@ class OpportunityViewSet(viewsets.ModelViewSet):
                 opportunity=opportunity,
                 actor=request.user,
                 contact=serializer.validated_data.get("contact"),
+                selected_projection_item_ids=serializer.validated_data.get(
+                    "selected_projection_item_ids"
+                ),
                 item_adjustments=serializer.validated_data.get(
                     "items",
                     [],
@@ -3782,6 +3785,9 @@ class OpportunityViewSet(viewsets.ModelViewSet):
                 quotation=quotation,
                 actor=request.user,
                 contact=serializer.validated_data.get("contact"),
+                selected_projection_item_ids=serializer.validated_data.get(
+                    "selected_projection_item_ids"
+                ),
                 item_adjustments=serializer.validated_data.get(
                     "items",
                     [],
