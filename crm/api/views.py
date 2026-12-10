@@ -3608,6 +3608,7 @@ class OpportunityViewSet(viewsets.ModelViewSet):
             quotation = create_commercial_quotation_from_projection(
                 opportunity=opportunity,
                 actor=request.user,
+                contact=serializer.validated_data.get("contact"),
                 item_adjustments=serializer.validated_data.get(
                     "items",
                     [],
@@ -3780,6 +3781,7 @@ class OpportunityViewSet(viewsets.ModelViewSet):
             quotation = update_commercial_quotation_from_projection(
                 quotation=quotation,
                 actor=request.user,
+                contact=serializer.validated_data.get("contact"),
                 item_adjustments=serializer.validated_data.get(
                     "items",
                     [],
