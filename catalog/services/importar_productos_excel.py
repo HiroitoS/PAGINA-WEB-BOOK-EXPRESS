@@ -6,6 +6,8 @@ from django.utils.text import slugify
 from openpyxl import load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
 
+from catalog.services.grade_normalization import canonical_grade_name
+
 from catalog.models import (
     Provider,
     Level,
@@ -471,7 +473,7 @@ def confirmar_importacion_productos(carga_id):
         if data.get("grado"):
             grade, _ = obtener_o_crear_por_slug(
                 Grade,
-                data["grado"]
+                canonical_grade_name(data["grado"])
             )
 
         area = None
