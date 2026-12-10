@@ -3317,7 +3317,9 @@ class OpportunityViewSet(viewsets.ModelViewSet):
             ]
 
         if product_search:
-            search_value = product_search.casefold()
+            # La consulta comercial debe encontrar "Inglés" con "ingles",
+            # sin exigir tildes ni distinguir mayúsculas.
+            search_value = _normalize_location_token(product_search)
 
             def matches_search(product):
                 values = (
@@ -3331,7 +3333,7 @@ class OpportunityViewSet(viewsets.ModelViewSet):
                     product.grade.name if product.grade_id else "",
                 )
                 return any(
-                    search_value in str(value or "").casefold()
+                    search_value in _normalize_location_token(value or "")
                     for value in values
                 )
 
