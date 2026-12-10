@@ -99,6 +99,23 @@ def _quotation_party_snapshot(opportunity, contact=None):
     }
 
 
+def _projection_items_in_scope(items, selected_ids):
+    """Permite cotizaciones parciales sin alterar la proyección general."""
+    if selected_ids is None:
+        return items
+    wanted = set(selected_ids)
+    if not wanted or len(wanted) != len(selected_ids):
+        raise CommercialQuotationError(
+            "Selecciona al menos un producto sin repetirlo para la cotización."
+        )
+    filtered = [item for item in items if item.pk in wanted]
+    if len(filtered) != len(wanted):
+        raise CommercialQuotationError(
+            "Los libros seleccionados deben pertenecer a la proyección vigente."
+        )
+    return filtered
+
+
 STANDARD_SCHOOL_DISCOUNT = Decimal("20.00")
 MONEY_QUANTUM = Decimal("0.01")
 
@@ -758,6 +775,7 @@ def create_commercial_quotation_from_projection(
     fair_start_time=None,
     fair_end_time=None,
     contact=None,
+    selected_projection_item_ids=None,
 ):
     locked_opportunity = (
         Opportunity.objects
@@ -821,6 +839,9 @@ def create_commercial_quotation_from_projection(
         raise CommercialQuotationError(
             "La proyección vigente no tiene productos para cotizar."
         )
+    projection_items = _projection_items_in_scope(
+        projection_items, selected_projection_item_ids,
+    )
 
     if projection.commercial_line == OTHER:
         raise CommercialQuotationError(
@@ -1088,6 +1109,7 @@ def update_commercial_quotation_from_projection(
     fair_start_time=None,
     fair_end_time=None,
     contact=None,
+    selected_projection_item_ids=None,
 ):
     locked_quotation = (
         CommercialQuotation.objects
@@ -1131,6 +1153,9 @@ def update_commercial_quotation_from_projection(
         raise CommercialQuotationError(
             "La proyección de origen no tiene productos para cotizar."
         )
+    projection_items = _projection_items_in_scope(
+        projection_items, selected_projection_item_ids,
+    )
 
     if projection.commercial_line == OTHER:
         raise CommercialQuotationError(
