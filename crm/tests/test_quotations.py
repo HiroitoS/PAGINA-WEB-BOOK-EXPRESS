@@ -22,6 +22,7 @@ from crm.models import (
     Pipeline,
     PipelineStage,
     School,
+    SchoolContact,
     SchoolEducationalService,
 )
 from crm.services import (
@@ -173,6 +174,51 @@ class CRMQuotationFromProjectionTests(TestCase):
             unit_price=Decimal("100.00"),
             price_year_snapshot=2027,
             price_campaign_snapshot="Campaña escolar",
+        )
+
+    def test_quotation_uses_selected_active_contact_from_same_school(self):
+        contact = SchoolContact.objects.create(
+            school=self.school,
+            full_name="Elvira de Prueba",
+            position="Coordinadora de Inicial",
+            is_active=True,
+            created_by=self.admin,
+        )
+        quotation = create_commercial_quotation_from_projection(
+            opportunity=self.opportunity,
+            actor=self.advisor,
+            contact=contact,
+        )
+        self.assertEqual(
+            quotation.primary_contact_name_snapshot,
+            "Elvira de Prueba",
+        )
+        self.assertEqual(
+            quotation.primary_contact_position_snapshot,
+            "Coordinadora de Inicial",
+        )
+
+    def test_rejects_quotation_contact_from_another_school(self):
+        other_school = School.objects.create(
+            name="Colegio diferente",
+            created_by=self.admin,
+        )
+        contact = SchoolContact.objects.create(
+            school=other_school,
+            full_name="Contacto ajeno",
+            created_by=self.admin,
+        )
+        with self.assertRaises(CommercialQuotationError):
+            create_commercial_quotation_from_projection(
+                opportunity=self.opportunity,
+                actor=self.advisor,
+                contact=contact,
+            )
+        self.assertEqual(
+            CommercialQuotation.objects.filter(
+                opportunity=self.opportunity,
+            ).count(),
+            0,
         )
 
     def test_create_from_projection_uses_backend_prices_and_standard_discount(self):
