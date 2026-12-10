@@ -2979,6 +2979,11 @@ class CommercialQuotationProjectionItemAdjustmentSerializer(
 
 
 class CommercialQuotationFromProjectionSerializer(serializers.Serializer):
+    selected_projection_item_ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1),
+        allow_empty=False,
+        required=False,
+    )
     contact = serializers.PrimaryKeyRelatedField(
         queryset=SchoolContact.objects.filter(is_active=True),
         required=False,
