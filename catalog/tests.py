@@ -162,3 +162,40 @@ class CatalogGradeNormalizationTests(TestCase):
             )
         self.product.refresh_from_db()
         self.assertEqual(self.product.grade_id, self.canonical.id)
+
+
+class CatalogImportGradeMappingTests(TestCase):
+    def test_excel_import_reuses_canonical_grade_for_santillana_alias(self):
+        from catalog.services.importar_productos_excel import (
+            confirmar_importacion_productos,
+        )
+
+        Grade.objects.create(name="3 AÑOS")
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.title = "Catalogo_Maestro_2027"
+        sheet.append([
+            "proveedor_editorial", "codigo_producto", "nombre",
+            "tipo_producto", "nivel", "grado", "anio_catalogo",
+            "precio_referencial", "consultar_precio", "activo",
+        ])
+        sheet.append([
+            "Santillana", "TEST-SANT-3", "Libro de prueba inicial",
+            "Texto escolar", "Inicial", "TRES AÑOS", 2027,
+            55, "NO", "SI",
+        ])
+        buffer = BytesIO()
+        workbook.save(buffer)
+        archivo = SimpleUploadedFile(
+            "catalogo_prueba_2027.xlsx",
+            buffer.getvalue(),
+            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+        carga = crear_vista_previa_productos(archivo=archivo, anio_catalogo=2027)
+        self.assertEqual(carga.estado, "VALIDADO")
+        confirmar_importacion_productos(carga.id)
+
+        product = Product.objects.get(code="TEST-SANT-3")
+        self.assertEqual(product.grade.name, "3 AÑOS")
+        self.assertEqual(product.provider.name, "Santillana")
+        self.assertFalse(Grade.objects.filter(name="TRES AÑOS").exists())
