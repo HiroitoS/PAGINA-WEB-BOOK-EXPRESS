@@ -221,6 +221,48 @@ class CRMQuotationFromProjectionTests(TestCase):
             0,
         )
 
+    def test_quotation_includes_only_selected_projection_items(self):
+        second_product = Product.objects.create(
+            provider=self.provider,
+            name="Comunicación adicional",
+            code="COM-4-PRUEBA",
+            level=self.level,
+            grade=self.grade,
+            area=self.area,
+            product_type=self.school_text_type,
+            commercial_line=Product.CommercialLine.SCHOOL_TEXT,
+            is_active=True,
+        )
+        CommercialProjectionItem.objects.create(
+            projection=self.projection,
+            grade_line=self.projection_grade,
+            product=second_product,
+            product_name_snapshot=second_product.name,
+            provider_name_snapshot=self.provider.name,
+            level_name_snapshot=self.level.name,
+            grade_name_snapshot=self.grade.name,
+            area_name_snapshot=self.area.name,
+            quantity=5,
+            unit_price=Decimal("30.00"),
+            price_year_snapshot=2027,
+            price_campaign_snapshot="Campaña escolar",
+        )
+        quotation = create_commercial_quotation_from_projection(
+            opportunity=self.opportunity,
+            actor=self.advisor,
+            selected_projection_item_ids=[self.projection_item.id],
+        )
+        self.assertEqual(quotation.items.count(), 1)
+        self.assertEqual(quotation.items.get().product_id, self.product.id)
+
+    def test_quotation_rejects_product_outside_projection_scope(self):
+        with self.assertRaises(CommercialQuotationError):
+            create_commercial_quotation_from_projection(
+                opportunity=self.opportunity,
+                actor=self.advisor,
+                selected_projection_item_ids=[99999999],
+            )
+
     def test_create_from_projection_uses_backend_prices_and_standard_discount(self):
         quotation = create_commercial_quotation_from_projection(
             opportunity=self.opportunity,
