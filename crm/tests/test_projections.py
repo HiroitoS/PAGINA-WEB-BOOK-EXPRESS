@@ -545,6 +545,32 @@ class CRMCommercialProjectionTests(TestCase):
                     [self.product.id],
                 )
 
+    def test_projection_product_search_ignores_accents_and_case(self):
+        self.product.name = "Inglés Matemática 4"
+        self.product.save(update_fields=["name"])
+        self.client.force_authenticate(user=self.advisor)
+
+        url = reverse(
+            "crm:opportunity-projection-products",
+            args=[self.opportunity.id],
+        )
+        for term in ("ingles", "INGLES", "InGlÉs", "matematica"):
+            with self.subTest(term=term):
+                response = self.client.get(
+                    url,
+                    {
+                        "service": self.service.id,
+                        "grade": self.grade.id,
+                        "commercial_line": "school_text",
+                        "product_search": term,
+                    },
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertIn(
+                    self.product.id,
+                    [item["id"] for item in response.data["results"]],
+                )
+
     def test_projection_rejects_product_from_other_commercial_line(self):
         plan_product = Product.objects.create(
             provider=self.provider,
