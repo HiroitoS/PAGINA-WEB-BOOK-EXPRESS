@@ -31,7 +31,7 @@ def ensure_adoption_revision_uncommitted(opportunity, *, adoption=None):
     Una ampliación posterior requiere una adenda logística independiente.
     """
     if adoption is None:
-        adoption = Adoption.objects.filter(
+        adoption = Adoption.objects.select_for_update().filter(
             opportunity=opportunity,
             is_current=True,
         ).first()
