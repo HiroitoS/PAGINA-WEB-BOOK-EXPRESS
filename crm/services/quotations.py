@@ -796,14 +796,17 @@ def create_commercial_quotation_from_projection(
             "Selecciona un contacto activo del mismo colegio."
         )
 
-    if locked_opportunity.is_closed:
+    if locked_opportunity.is_closed and not locked_opportunity.adoption_revision_open:
         raise CommercialQuotationError(
             "No se puede cotizar una oportunidad cerrada."
         )
 
-    if locked_opportunity.quotations.filter(
-        status=CommercialQuotation.Status.ACCEPTED,
-    ).exists():
+    if (
+        not locked_opportunity.adoption_revision_open
+        and locked_opportunity.quotations.filter(
+            status=CommercialQuotation.Status.ACCEPTED,
+        ).exists()
+    ):
         raise CommercialQuotationError(
             "La oportunidad ya tiene una cotización aceptada."
         )
@@ -821,6 +824,18 @@ def create_commercial_quotation_from_projection(
     if projection is None:
         raise CommercialQuotationError(
             "Primero registra una proyección comercial vigente."
+        )
+
+    if (
+        locked_opportunity.adoption_revision_open
+        and (
+            locked_opportunity.adoption_revision_started_at is None
+            or projection.created_at
+            < locked_opportunity.adoption_revision_started_at
+        )
+    ):
+        raise CommercialQuotationError(
+            "Guarda una nueva versión de proyección para ampliar la adopción."
         )
 
     projection_items = list(
@@ -1733,11 +1748,14 @@ def send_commercial_quotation(*, quotation, actor):
             )
         )
 
-    if locked_quotation.opportunity.quotations.exclude(
-        pk=locked_quotation.pk,
-    ).filter(
-        status=CommercialQuotation.Status.ACCEPTED,
-    ).exists():
+    if (
+        not locked_quotation.opportunity.adoption_revision_open
+        and locked_quotation.opportunity.quotations.exclude(
+            pk=locked_quotation.pk,
+        ).filter(
+            status=CommercialQuotation.Status.ACCEPTED,
+        ).exists()
+    ):
         raise CommercialQuotationError(
             "Existe otra cotización aceptada para esta oportunidad."
         )
@@ -1797,7 +1815,10 @@ def send_commercial_quotation(*, quotation, actor):
         ]
     )
 
-    if locked_quotation.opportunity.stage_id != quotation_stage.id:
+    if (
+        not locked_quotation.opportunity.adoption_revision_open
+        and locked_quotation.opportunity.stage_id != quotation_stage.id
+    ):
         transition_opportunity_stage(
             opportunity=locked_quotation.opportunity,
             to_stage=quotation_stage,
@@ -1845,11 +1866,14 @@ def accept_commercial_quotation(*, quotation, actor):
             "Solo una cotización enviada puede registrar aceptación."
         )
 
-    if locked_quotation.opportunity.quotations.exclude(
-        pk=locked_quotation.pk,
-    ).filter(
-        status=CommercialQuotation.Status.ACCEPTED,
-    ).exists():
+    if (
+        not locked_quotation.opportunity.adoption_revision_open
+        and locked_quotation.opportunity.quotations.exclude(
+            pk=locked_quotation.pk,
+        ).filter(
+            status=CommercialQuotation.Status.ACCEPTED,
+        ).exists()
+    ):
         raise CommercialQuotationError(
             "La oportunidad ya tiene otra cotización aceptada."
         )
