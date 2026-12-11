@@ -54,8 +54,8 @@ def create_orders_from_adoption(*, adoption_id, actor, provider_id=None):
         raise PermissionDenied("No tienes permiso para preparar pedidos.")
 
     adoption = (
-        Adoption.objects.select_for_update()
-        .select_related("school", "campaign", "opportunity")
+        Adoption.objects.select_for_update(of=("self",))
+        .select_related("school", "campaign")
         .get(pk=adoption_id)
     )
     if not adoption.is_current or not adoption.confirmed_at:
