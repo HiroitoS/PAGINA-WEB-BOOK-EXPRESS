@@ -545,6 +545,32 @@ class CRMCommercialProjectionTests(TestCase):
                     [self.product.id],
                 )
 
+    def test_projection_product_search_ignores_accents_and_case(self):
+        self.product.name = "Inglés Matemática 4"
+        self.product.save(update_fields=["name"])
+        self.client.force_authenticate(user=self.advisor)
+
+        url = reverse(
+            "crm:opportunity-projection-products",
+            args=[self.opportunity.id],
+        )
+        for term in ("ingles", "INGLES", "InGlÉs", "matematica"):
+            with self.subTest(term=term):
+                response = self.client.get(
+                    url,
+                    {
+                        "service": self.service.id,
+                        "grade": self.grade.id,
+                        "commercial_line": "school_text",
+                        "product_search": term,
+                    },
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertIn(
+                    self.product.id,
+                    [item["id"] for item in response.data["results"]],
+                )
+
     def test_projection_rejects_product_from_other_commercial_line(self):
         plan_product = Product.objects.create(
             provider=self.provider,
@@ -578,6 +604,62 @@ class CRMCommercialProjectionTests(TestCase):
                     }
                 ],
             )
+
+    def test_projection_products_only_include_selected_grade(self):
+        other_grade = Grade.objects.create(
+            name="5 PRIMARIA",
+            is_active=True,
+        )
+        wrong_grade_product = Product.objects.create(
+            provider=self.provider,
+            name="Producto de quinto grado",
+            level=self.level,
+            grade=other_grade,
+            commercial_line=Product.CommercialLine.SCHOOL_TEXT,
+            is_active=True,
+        )
+        unspecified_grade_product = Product.objects.create(
+            provider=self.provider,
+            name="Producto sin grado especificado",
+            level=self.level,
+            grade=None,
+            commercial_line=Product.CommercialLine.SCHOOL_TEXT,
+            is_active=True,
+        )
+        ProductPrice.objects.create(
+            product=wrong_grade_product,
+            year=2027,
+            campaign="Campaña escolar",
+            price=Decimal("60.00"),
+            is_active=True,
+        )
+        ProductPrice.objects.create(
+            product=unspecified_grade_product,
+            year=2027,
+            campaign="Campaña escolar",
+            price=Decimal("70.00"),
+            is_active=True,
+        )
+        self.client.force_authenticate(user=self.advisor)
+        response = self.client.get(
+            reverse(
+                "crm:opportunity-projection-products",
+                args=[self.opportunity.id],
+            ),
+            {
+                "service": self.service.id,
+                "grade": self.grade.id,
+                "commercial_line": "school_text",
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        returned_ids = {
+            item["id"]
+            for item in response.data["results"]
+        }
+        self.assertIn(self.product.id, returned_ids)
+        self.assertNotIn(wrong_grade_product.id, returned_ids)
+        self.assertNotIn(unspecified_grade_product.id, returned_ids)
 
     def test_projection_products_api_filters_by_commercial_line(self):
         plan_area = Area.objects.create(

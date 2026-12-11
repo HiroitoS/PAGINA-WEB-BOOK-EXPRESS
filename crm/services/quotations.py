@@ -62,8 +62,8 @@ def _product_snapshot(product):
     }
 
 
-def _quotation_party_snapshot(opportunity):
-    contact = opportunity.primary_contact
+def _quotation_party_snapshot(opportunity, contact=None):
+    contact = contact or opportunity.primary_contact
     owner = opportunity.owner
 
     contact_phone = ""
@@ -97,6 +97,23 @@ def _quotation_party_snapshot(opportunity):
         "advisor_phone_snapshot": advisor_phone,
         "advisor_whatsapp_snapshot": advisor_whatsapp,
     }
+
+
+def _projection_items_in_scope(items, selected_ids):
+    """Permite cotizaciones parciales sin alterar la proyección general."""
+    if selected_ids is None:
+        return items
+    wanted = set(selected_ids)
+    if not wanted or len(wanted) != len(selected_ids):
+        raise CommercialQuotationError(
+            "Selecciona al menos un producto sin repetirlo para la cotización."
+        )
+    filtered = [item for item in items if item.pk in wanted]
+    if len(filtered) != len(wanted):
+        raise CommercialQuotationError(
+            "Los libros seleccionados deben pertenecer a la proyección vigente."
+        )
+    return filtered
 
 
 STANDARD_SCHOOL_DISCOUNT = Decimal("20.00")
@@ -757,6 +774,8 @@ def create_commercial_quotation_from_projection(
     service_end_date=None,
     fair_start_time=None,
     fair_end_time=None,
+    contact=None,
+    selected_projection_item_ids=None,
 ):
     locked_opportunity = (
         Opportunity.objects
@@ -769,14 +788,25 @@ def create_commercial_quotation_from_projection(
         .get(pk=opportunity.pk)
     )
 
-    if locked_opportunity.is_closed:
+    if contact is not None and (
+        contact.school_id != locked_opportunity.school_id
+        or not contact.is_active
+    ):
+        raise CommercialQuotationError(
+            "Selecciona un contacto activo del mismo colegio."
+        )
+
+    if locked_opportunity.is_closed and not locked_opportunity.adoption_revision_open:
         raise CommercialQuotationError(
             "No se puede cotizar una oportunidad cerrada."
         )
 
-    if locked_opportunity.quotations.filter(
-        status=CommercialQuotation.Status.ACCEPTED,
-    ).exists():
+    if (
+        not locked_opportunity.adoption_revision_open
+        and locked_opportunity.quotations.filter(
+            status=CommercialQuotation.Status.ACCEPTED,
+        ).exists()
+    ):
         raise CommercialQuotationError(
             "La oportunidad ya tiene una cotización aceptada."
         )
@@ -796,6 +826,18 @@ def create_commercial_quotation_from_projection(
             "Primero registra una proyección comercial vigente."
         )
 
+    if (
+        locked_opportunity.adoption_revision_open
+        and (
+            locked_opportunity.adoption_revision_started_at is None
+            or projection.created_at
+            < locked_opportunity.adoption_revision_started_at
+        )
+    ):
+        raise CommercialQuotationError(
+            "Guarda una nueva versión de proyección para ampliar la adopción."
+        )
+
     projection_items = list(
         projection.items
         .select_related(
@@ -812,6 +854,9 @@ def create_commercial_quotation_from_projection(
         raise CommercialQuotationError(
             "La proyección vigente no tiene productos para cotizar."
         )
+    projection_items = _projection_items_in_scope(
+        projection_items, selected_projection_item_ids,
+    )
 
     if projection.commercial_line == OTHER:
         raise CommercialQuotationError(
@@ -974,7 +1019,7 @@ def create_commercial_quotation_from_projection(
         status=CommercialQuotation.Status.DRAFT,
         school_name_snapshot=locked_opportunity.school.name,
         campaign_name_snapshot=locked_opportunity.campaign.name,
-        **_quotation_party_snapshot(locked_opportunity),
+        **_quotation_party_snapshot(locked_opportunity, contact=contact),
         commercial_line=projection.commercial_line,
         sale_mode=sale_mode,
         service_date=service_date,
@@ -1078,6 +1123,8 @@ def update_commercial_quotation_from_projection(
     service_end_date=None,
     fair_start_time=None,
     fair_end_time=None,
+    contact=None,
+    selected_projection_item_ids=None,
 ):
     locked_quotation = (
         CommercialQuotation.objects
@@ -1121,6 +1168,9 @@ def update_commercial_quotation_from_projection(
         raise CommercialQuotationError(
             "La proyección de origen no tiene productos para cotizar."
         )
+    projection_items = _projection_items_in_scope(
+        projection_items, selected_projection_item_ids,
+    )
 
     if projection.commercial_line == OTHER:
         raise CommercialQuotationError(
@@ -1351,6 +1401,25 @@ def update_commercial_quotation_from_projection(
         item.full_clean()
         item.save()
 
+    if contact is not None:
+        if (
+            contact.school_id != locked_quotation.opportunity.school_id
+            or not contact.is_active
+        ):
+            raise CommercialQuotationError(
+                "Selecciona un contacto activo del mismo colegio."
+            )
+        contact_snapshot = _quotation_party_snapshot(
+            locked_quotation.opportunity, contact=contact,
+        )
+        for field in (
+            "primary_contact_name_snapshot",
+            "primary_contact_position_snapshot",
+            "primary_contact_phone_snapshot",
+            "primary_contact_email_snapshot",
+        ):
+            setattr(locked_quotation, field, contact_snapshot[field])
+
     locked_quotation.notes = (notes or "").strip()
     locked_quotation.commercial_line = projection.commercial_line
     locked_quotation.sale_mode = sale_mode
@@ -1370,6 +1439,14 @@ def update_commercial_quotation_from_projection(
     locked_quotation.full_clean()
     locked_quotation.save(
         update_fields=[
+            *(
+                [
+                    "primary_contact_name_snapshot",
+                    "primary_contact_position_snapshot",
+                    "primary_contact_phone_snapshot",
+                    "primary_contact_email_snapshot",
+                ] if contact is not None else []
+            ),
             "notes",
             "commercial_line",
             "sale_mode",
@@ -1671,11 +1748,14 @@ def send_commercial_quotation(*, quotation, actor):
             )
         )
 
-    if locked_quotation.opportunity.quotations.exclude(
-        pk=locked_quotation.pk,
-    ).filter(
-        status=CommercialQuotation.Status.ACCEPTED,
-    ).exists():
+    if (
+        not locked_quotation.opportunity.adoption_revision_open
+        and locked_quotation.opportunity.quotations.exclude(
+            pk=locked_quotation.pk,
+        ).filter(
+            status=CommercialQuotation.Status.ACCEPTED,
+        ).exists()
+    ):
         raise CommercialQuotationError(
             "Existe otra cotización aceptada para esta oportunidad."
         )
@@ -1735,7 +1815,10 @@ def send_commercial_quotation(*, quotation, actor):
         ]
     )
 
-    if locked_quotation.opportunity.stage_id != quotation_stage.id:
+    if (
+        not locked_quotation.opportunity.adoption_revision_open
+        and locked_quotation.opportunity.stage_id != quotation_stage.id
+    ):
         transition_opportunity_stage(
             opportunity=locked_quotation.opportunity,
             to_stage=quotation_stage,
@@ -1783,11 +1866,14 @@ def accept_commercial_quotation(*, quotation, actor):
             "Solo una cotización enviada puede registrar aceptación."
         )
 
-    if locked_quotation.opportunity.quotations.exclude(
-        pk=locked_quotation.pk,
-    ).filter(
-        status=CommercialQuotation.Status.ACCEPTED,
-    ).exists():
+    if (
+        not locked_quotation.opportunity.adoption_revision_open
+        and locked_quotation.opportunity.quotations.exclude(
+            pk=locked_quotation.pk,
+        ).filter(
+            status=CommercialQuotation.Status.ACCEPTED,
+        ).exists()
+    ):
         raise CommercialQuotationError(
             "La oportunidad ya tiene otra cotización aceptada."
         )

@@ -1,7 +1,9 @@
 import unicodedata
 
 from django.contrib.auth import get_user_model
-from django.db import transaction
+from django.core.management import call_command
+from django.shortcuts import get_object_or_404
+from django.db import IntegrityError, transaction
 from django.db.models import CharField, Count, F, Func, Prefetch, Q, Value
 from django.http import HttpResponse
 from django.utils import timezone
@@ -98,8 +100,13 @@ from crm.services import (
     transition_opportunity_stage,
 )
 
+from crm.services.opportunities import inherit_school_owner_for_unassigned_opportunities
 from crm.services.commercial_lines import VALID_PROJECTION_LINES
 from crm.services.education import grade_matches_level
+from crm.services.adoption_revisions import (
+    begin_adoption_revision,
+    cancel_adoption_revision,
+)
 from crm.services.school_imports import (
     confirm_school_import,
     create_school_import_preview,
@@ -110,6 +117,8 @@ from .serializers import (
     AdoptionConfirmSerializer,
     AdoptionSerializer,
     CampaignSerializer,
+    CampaignCreateSerializer,
+    CampaignUpdateSerializer,
     CommercialActivityCreateSerializer,
     CommercialActivityEvidenceCreateSerializer,
     CommercialActivityEvidenceSerializer,
@@ -605,13 +614,56 @@ class CRMReportExportAPIView(
         return response
 
 
-class CampaignViewSet(viewsets.ReadOnlyModelViewSet):
+class CampaignViewSet(viewsets.ModelViewSet):
+    """Campañas desde CRM; sin terminal, sin eliminación ni edición de año/tipo."""
+
     permission_classes = [EsUsuarioCRM]
     pagination_class = None
     serializer_class = CampaignSerializer
+    http_method_names = ["get", "post", "patch", "head", "options"]
 
     def get_queryset(self):
         return Campaign.objects.all().order_by("-year", "name")
+
+    def get_serializer_class(self):
+        if self.action == "create":
+            return CampaignCreateSerializer
+        if self.action == "partial_update":
+            return CampaignUpdateSerializer
+        return CampaignSerializer
+
+    def _can_manage(self, request):
+        if not usuario_tiene_permiso(request.user, "crm.manage_campaigns"):
+            raise PermissionDenied("No tienes autorización para gestionar campañas.")
+
+    def create(self, request, *args, **kwargs):
+        self._can_manage(request)
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            with transaction.atomic():
+                campaign = serializer.save()
+        except IntegrityError:
+            raise serializers.ValidationError({
+                "year": "Ya existe una campaña con ese año y tipo. Actualiza la lista.",
+            }) from None
+        return Response(
+            CampaignSerializer(campaign).data, status=status.HTTP_201_CREATED,
+        )
+
+    def partial_update(self, request, *args, **kwargs):
+        self._can_manage(request)
+        # Lock prevents two simultaneous edits to the same campaign.
+        with transaction.atomic():
+            campaign = get_object_or_404(
+                Campaign.objects.select_for_update(), pk=kwargs["pk"],
+            )
+            serializer = self.get_serializer(
+                campaign, data=request.data, partial=True,
+            )
+            serializer.is_valid(raise_exception=True)
+            serializer.save()
+        return Response(CampaignSerializer(campaign).data)
 
 
 class PipelineViewSet(viewsets.ReadOnlyModelViewSet):
@@ -621,6 +673,30 @@ class PipelineViewSet(viewsets.ReadOnlyModelViewSet):
 
     def get_queryset(self):
         return Pipeline.objects.filter(is_active=True).prefetch_related("stages").order_by("-is_default", "name")
+
+    @action(detail=False, methods=["post"], url_path="configurar-inicial")
+    def setup_initial(self, request):
+        """Provisiona el flujo una vez, solo cuando no existen pipelines."""
+        if not usuario_tiene_permiso(request.user, "crm.manage_campaigns"):
+            raise PermissionDenied("No tienes autorización para configurar el proceso comercial.")
+        if Pipeline.objects.exists():
+            return Response({
+                "detail": "Ya existe un proceso comercial. Revisa su configuración antes de modificarlo.",
+            }, status=status.HTTP_409_CONFLICT)
+        # Existing management command includes stage canonicalization; it is
+        # safe here exclusively because no pipeline data exists yet.
+        with transaction.atomic():
+            if Pipeline.objects.exists():
+                return Response({
+                    "detail": "El proceso comercial ya fue configurado. Actualiza la página.",
+                }, status=status.HTTP_409_CONFLICT)
+            call_command("sync_crm_pipeline", verbosity=0)
+        return Response({
+            "detail": "Proceso comercial configurado correctamente.",
+            "pipelines": PipelineSerializer(
+                self.get_queryset(), many=True,
+            ).data,
+        }, status=status.HTTP_201_CREATED)
 
 
 class CommercialTeamViewSet(viewsets.ModelViewSet):
@@ -1370,6 +1446,7 @@ class SchoolViewSet(viewsets.ModelViewSet):
             status=status.HTTP_201_CREATED,
         )
 
+    @transaction.atomic
     def partial_update(self, request, *args, **kwargs):
         if not usuario_puede_gestionar_colegios(request.user):
             raise PermissionDenied("No tienes permiso para modificar colegios.")
@@ -1438,6 +1515,10 @@ class SchoolViewSet(viewsets.ModelViewSet):
             setattr(school, field, value)
         school.full_clean()
         school.save()
+        if ("owner" in data or "team" in data) and school.owner_id:
+            inherit_school_owner_for_unassigned_opportunities(
+                school=school, actor=request.user,
+            )
         _sync_main_campus_from_school(
             school=school,
             actor=request.user,
@@ -1624,6 +1705,10 @@ class SchoolViewSet(viewsets.ModelViewSet):
                         "updated_at",
                     ]
                 )
+                if school.owner_id:
+                    inherit_school_owner_for_unassigned_opportunities(
+                        school=school, actor=request.user,
+                    )
 
                 if (
                     previous_team_id != school.team_id
@@ -2982,6 +3067,53 @@ class OpportunityViewSet(viewsets.ModelViewSet):
         opportunity.save()
         return Response(OpportunityDetailSerializer(opportunity).data)
 
+    @action(detail=True, methods=["post"], url_path="inherit-school-assignment")
+    def inherit_school_assignment(self, request, pk=None):
+        """Corregir una oportunidad antigua sin responsable, con autorización."""
+        if not (
+            usuario_es_administrador(request.user)
+            or usuario_puede_asignar_oportunidades(request.user)
+        ):
+            raise PermissionDenied(
+                "Solo un administrador o responsable de asignaciones puede vincular asesores."
+            )
+        with transaction.atomic():
+            # Mismo orden de bloqueo que el alta: colegio antes de oportunidad.
+            target = self.get_object()
+            school = School.objects.select_for_update().get(pk=target.school_id)
+            # self.get_queryset() usa select_related con relaciones opcionales.
+            # Bloquear solo Opportunity evita FOR UPDATE sobre LEFT JOIN.
+            opportunity = get_object_or_404(
+                school.opportunities.select_for_update(), pk=target.pk,
+            )
+            if opportunity.owner_id:
+                raise serializers.ValidationError({
+                    "detail": "La oportunidad ya tiene un asesor. No se cambiará su responsable.",
+                })
+            if opportunity.is_closed:
+                raise serializers.ValidationError({
+                    "detail": "No se puede reasignar una oportunidad cerrada.",
+                })
+            if not school.owner_id or not school.team_id:
+                raise serializers.ValidationError({
+                    "detail": "Asigna primero un equipo y asesor responsable al colegio.",
+                })
+            if opportunity.team_id and opportunity.team_id != school.team_id:
+                raise serializers.ValidationError({
+                    "detail": "El equipo de la oportunidad es diferente al del colegio. Revisa la asignación comercial.",
+                })
+            try:
+                updated = inherit_school_owner_for_unassigned_opportunities(
+                    school=school, actor=request.user, opportunity_id=opportunity.pk,
+                )
+            except OpportunityTransitionError as exc:
+                _raise_service_validation_error(exc)
+            if not updated:
+                raise serializers.ValidationError({
+                    "detail": "No fue posible heredar el asesor. Revisa el equipo y la vigencia de la oportunidad.",
+                })
+        return Response(OpportunityDetailSerializer(updated[0]).data)
+
     @action(detail=True, methods=["post"], url_path="change-stage")
     def change_stage(self, request, pk=None):
         opportunity = self.get_object()
@@ -3139,8 +3271,7 @@ class OpportunityViewSet(viewsets.ModelViewSet):
             .filter(
                 Q(level_id=service.level_id)
                 | Q(level__isnull=True),
-                Q(grade_id=grade.id)
-                | Q(grade__isnull=True),
+                grade_id=grade.id,
             )
         )
 
@@ -3189,7 +3320,9 @@ class OpportunityViewSet(viewsets.ModelViewSet):
             ]
 
         if product_search:
-            search_value = product_search.casefold()
+            # La consulta comercial debe encontrar "Inglés" con "ingles",
+            # sin exigir tildes ni distinguir mayúsculas.
+            search_value = _normalize_location_token(product_search)
 
             def matches_search(product):
                 values = (
@@ -3203,7 +3336,7 @@ class OpportunityViewSet(viewsets.ModelViewSet):
                     product.grade.name if product.grade_id else "",
                 )
                 return any(
-                    search_value in str(value or "").casefold()
+                    search_value in _normalize_location_token(value or "")
                     for value in values
                 )
 
@@ -3480,6 +3613,10 @@ class OpportunityViewSet(viewsets.ModelViewSet):
             quotation = create_commercial_quotation_from_projection(
                 opportunity=opportunity,
                 actor=request.user,
+                contact=serializer.validated_data.get("contact"),
+                selected_projection_item_ids=serializer.validated_data.get(
+                    "selected_projection_item_ids"
+                ),
                 item_adjustments=serializer.validated_data.get(
                     "items",
                     [],
@@ -3652,6 +3789,10 @@ class OpportunityViewSet(viewsets.ModelViewSet):
             quotation = update_commercial_quotation_from_projection(
                 quotation=quotation,
                 actor=request.user,
+                contact=serializer.validated_data.get("contact"),
+                selected_projection_item_ids=serializer.validated_data.get(
+                    "selected_projection_item_ids"
+                ),
                 item_adjustments=serializer.validated_data.get(
                     "items",
                     [],
@@ -3962,6 +4103,65 @@ class OpportunityViewSet(viewsets.ModelViewSet):
             ).data
         )
 
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path="adoptions/start-revision",
+    )
+    def start_adoption_revision(self, request, pk=None):
+        opportunity = self.get_object()
+        if not _user_can_manage_visible_opportunity(
+            request.user, opportunity,
+        ):
+            raise PermissionDenied(
+                "No tienes permiso para revisar la adopción."
+            )
+
+        reason = request.data.get("reason", "")
+        if not isinstance(reason, str):
+            raise serializers.ValidationError({
+                "reason": "Indica un motivo válido para la ampliación."
+            })
+        if len(reason) > 2000:
+            raise serializers.ValidationError({
+                "reason": "El motivo no puede superar 2000 caracteres."
+            })
+
+        updated = begin_adoption_revision(
+            opportunity=opportunity,
+            actor=request.user,
+            reason=reason,
+        )
+        return Response(
+            OpportunityDetailSerializer(
+                updated, context={"request": request},
+            ).data
+        )
+
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path="adoptions/cancel-revision",
+    )
+    def cancel_adoption_revision_action(self, request, pk=None):
+        opportunity = self.get_object()
+        if not _user_can_manage_visible_opportunity(
+            request.user, opportunity,
+        ):
+            raise PermissionDenied(
+                "No tienes permiso para cancelar esta ampliación."
+            )
+
+        updated = cancel_adoption_revision(
+            opportunity=opportunity,
+            actor=request.user,
+        )
+        return Response(
+            OpportunityDetailSerializer(
+                updated, context={"request": request},
+            ).data
+        )
+
     @action(detail=True, methods=["get", "post"], url_path="adoptions")
     def adoptions(self, request, pk=None):
         opportunity = self.get_object()
@@ -3985,6 +4185,7 @@ class OpportunityViewSet(viewsets.ModelViewSet):
                 AdoptionSerializer(
                     queryset,
                     many=True,
+                    context={"request": request},
                 ).data
             )
 
@@ -4052,7 +4253,7 @@ class OpportunityViewSet(viewsets.ModelViewSet):
         )
 
         return Response(
-            AdoptionSerializer(adoption).data,
+            AdoptionSerializer(adoption, context={"request": request}).data,
             status=status.HTTP_201_CREATED,
         )
 

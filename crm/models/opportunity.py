@@ -90,6 +90,20 @@ class Opportunity(TimeStampedModel):
         blank=True,
         verbose_name="Motivo / detalle de cierre",
     )
+    adoption_revision_open = models.BooleanField(
+        default=False,
+        db_index=True,
+        verbose_name="Revisión de adopción en curso",
+    )
+    adoption_revision_started_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        verbose_name="Inicio de revisión de adopción",
+    )
+    adoption_revision_reason = models.TextField(
+        blank=True,
+        verbose_name="Motivo de revisión de adopción",
+    )
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
