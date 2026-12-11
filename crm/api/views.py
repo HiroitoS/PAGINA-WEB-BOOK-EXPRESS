@@ -3267,8 +3267,7 @@ class OpportunityViewSet(viewsets.ModelViewSet):
             .filter(
                 Q(level_id=service.level_id)
                 | Q(level__isnull=True),
-                Q(grade_id=grade.id)
-                | Q(grade__isnull=True),
+                grade_id=grade.id,
             )
         )
 
