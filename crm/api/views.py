@@ -103,6 +103,7 @@ from crm.services import (
 from crm.services.opportunities import inherit_school_owner_for_unassigned_opportunities
 from crm.services.commercial_lines import VALID_PROJECTION_LINES
 from crm.services.education import grade_matches_level
+from crm.services.adoption_revisions import begin_adoption_revision
 from crm.services.school_imports import (
     confirm_school_import,
     create_school_import_preview,
@@ -4096,6 +4097,41 @@ class OpportunityViewSet(viewsets.ModelViewSet):
             CommercialQuotationSerializer(
                 quotation,
                 context={"request": request},
+            ).data
+        )
+
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path="adoptions/start-revision",
+    )
+    def start_adoption_revision(self, request, pk=None):
+        opportunity = self.get_object()
+        if not _user_can_manage_visible_opportunity(
+            request.user, opportunity,
+        ):
+            raise PermissionDenied(
+                "No tienes permiso para revisar la adopción."
+            )
+
+        reason = request.data.get("reason", "")
+        if not isinstance(reason, str):
+            raise serializers.ValidationError({
+                "reason": "Indica un motivo válido para la ampliación."
+            })
+        if len(reason) > 2000:
+            raise serializers.ValidationError({
+                "reason": "El motivo no puede superar 2000 caracteres."
+            })
+
+        updated = begin_adoption_revision(
+            opportunity=opportunity,
+            actor=request.user,
+            reason=reason,
+        )
+        return Response(
+            OpportunityDetailSerializer(
+                updated, context={"request": request},
             ).data
         )
 
