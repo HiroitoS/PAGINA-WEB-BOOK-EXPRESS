@@ -2103,6 +2103,8 @@ class OpportunityDetailSerializer(OpportunityListSerializer):
         fields = OpportunityListSerializer.Meta.fields + (
             "pipeline", "primary_contact", "notes", "closure_note", "created_by",
             "closed_by", "created_at",
+            "adoption_revision_open", "adoption_revision_started_at",
+            "adoption_revision_reason",
         )
 
 
