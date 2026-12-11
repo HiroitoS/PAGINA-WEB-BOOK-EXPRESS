@@ -1,8 +1,10 @@
-from datetime import date, time
+from datetime import date, time, timedelta
 from decimal import Decimal
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase
+from django.utils import timezone
+from types import SimpleNamespace
 
 from catalog.models import (
     Area,
@@ -14,6 +16,7 @@ from catalog.models import (
     Provider,
 )
 from crm.models import (
+    Adoption,
     Campaign,
     CommercialProjection,
     CommercialProjectionGrade,
@@ -25,6 +28,15 @@ from crm.models import (
     SchoolContact,
     SchoolEducationalService,
 )
+from crm.api.serializers import AdoptionSerializer
+from crm.services.adoption_revisions import (
+    AdoptionRevisionError,
+    begin_adoption_revision,
+)
+from crm.services.adoptions import confirm_adoption
+from crm.services.projections import create_commercial_projection_revision
+from purchasing.models import PurchaseOrder
+
 from crm.services import (
     CommercialQuotationError,
     accept_commercial_quotation,
@@ -175,6 +187,176 @@ class CRMQuotationFromProjectionTests(TestCase):
             price_year_snapshot=2027,
             price_campaign_snapshot="Campaña escolar",
         )
+
+    def _confirmed_adoption_for_revision(self):
+        PipelineStage.objects.create(
+            pipeline=self.pipeline,
+            code="cierre_ganado_adopcion",
+            name="Adopción confirmada",
+            order=50,
+            category=PipelineStage.Category.WON,
+        )
+        contact = SchoolContact.objects.create(
+            school=self.school,
+            full_name="Directora de prueba",
+            is_active=True,
+            created_by=self.admin,
+        )
+        quote = create_commercial_quotation_from_projection(
+            opportunity=self.opportunity,
+            actor=self.admin,
+            item_adjustments=[{
+                "projection_item": self.projection_item,
+                "supplier_discount_percent": Decimal("40"),
+            }],
+            sale_mode="point_of_sale",
+        )
+        send_commercial_quotation(quotation=quote, actor=self.admin)
+        accept_commercial_quotation(quotation=quote, actor=self.admin)
+        adoption = confirm_adoption(
+            quotation=quote,
+            authorized_contact=contact,
+            signed_at=timezone.now() - timedelta(minutes=10),
+            actor=self.admin,
+        )
+        return adoption, contact
+
+    def test_revision_adds_new_grade_without_second_opportunity(self):
+        original, contact = self._confirmed_adoption_for_revision()
+
+        begin_adoption_revision(
+            opportunity=self.opportunity,
+            actor=self.advisor,
+            reason="El colegio incorpora un grado adicional.",
+        )
+        self.opportunity.refresh_from_db()
+        self.assertTrue(self.opportunity.adoption_revision_open)
+        self.assertTrue(original.is_current)
+
+        extra_grade = Grade.objects.create(
+            name="5to Primaria",
+            is_active=True,
+        )
+        extra_product = Product.objects.create(
+            provider=self.provider,
+            name="Comunicación 5",
+            code="COM-5-COT",
+            level=self.level,
+            grade=extra_grade,
+            area=self.area,
+            product_type=self.school_text_type,
+            commercial_line=Product.CommercialLine.SCHOOL_TEXT,
+            is_active=True,
+        )
+        ProductPrice.objects.create(
+            product=extra_product,
+            year=2027,
+            campaign="Campaña escolar",
+            price=Decimal("90.00"),
+            is_active=True,
+        )
+        projection2 = create_commercial_projection_revision(
+            opportunity=self.opportunity,
+            actor=self.advisor,
+            commercial_line="school_text",
+            grade_lines=[
+                {
+                    "service": self.service,
+                    "grade": self.grade,
+                    "student_count": 20,
+                    "section_count": 1,
+                },
+                {
+                    "service": self.service,
+                    "grade": extra_grade,
+                    "student_count": 15,
+                    "section_count": 1,
+                },
+            ],
+            items=[
+                {
+                    "service": self.service,
+                    "grade": self.grade,
+                    "product": self.product,
+                },
+                {
+                    "service": self.service,
+                    "grade": extra_grade,
+                    "product": extra_product,
+                },
+            ],
+        )
+        self.assertEqual(projection2.items.count(), 2)
+
+        quote2 = create_commercial_quotation_from_projection(
+            opportunity=self.opportunity,
+            actor=self.admin,
+            item_adjustments=[
+                {
+                    "projection_item": item,
+                    "supplier_discount_percent": Decimal("40"),
+                }
+                for item in projection2.items.all()
+            ],
+            sale_mode="point_of_sale",
+        )
+        send_commercial_quotation(quotation=quote2, actor=self.admin)
+        accept_commercial_quotation(quotation=quote2, actor=self.admin)
+
+        second = confirm_adoption(
+            quotation=quote2,
+            authorized_contact=contact,
+            signed_at=timezone.now() - timedelta(minutes=5),
+            actor=self.admin,
+        )
+        original.refresh_from_db()
+        self.opportunity.refresh_from_db()
+        self.assertFalse(original.is_current)
+        self.assertTrue(second.is_current)
+        self.assertEqual(second.version, 2)
+        self.assertEqual(second.items.count(), 2)
+        self.assertFalse(self.opportunity.adoption_revision_open)
+        self.assertEqual(
+            Adoption.objects.filter(
+                opportunity=self.opportunity, is_current=True,
+            ).count(),
+            1,
+        )
+
+        advisor_data = AdoptionSerializer(
+            second,
+            context={"request": SimpleNamespace(user=self.advisor)},
+        ).data["items"][0]
+        self.assertNotIn("supplier_cost", advisor_data)
+        self.assertNotIn("supplier_discount_percent", advisor_data)
+        self.assertNotIn("school_commission", advisor_data)
+        supervisor_data = AdoptionSerializer(
+            second,
+            context={"request": SimpleNamespace(user=self.admin)},
+        ).data["items"][0]
+        self.assertIn("supplier_cost", supervisor_data)
+
+    def test_revision_is_blocked_once_purchase_order_exists(self):
+        original, _ = self._confirmed_adoption_for_revision()
+        PurchaseOrder.objects.create(
+            origin=PurchaseOrder.Origin.ADOPTION,
+            provider=self.provider,
+            school=self.school,
+            campaign=self.campaign,
+            adoption=original,
+            provider_name_snapshot=self.provider.name,
+            school_name_snapshot=self.school.name,
+            campaign_name_snapshot=self.campaign.name,
+            created_by=self.admin,
+        )
+        with self.assertRaises(AdoptionRevisionError):
+            begin_adoption_revision(
+                opportunity=self.opportunity,
+                actor=self.admin,
+                reason="Solicitan sumar otro grado.",
+            )
+        self.opportunity.refresh_from_db()
+        self.assertFalse(self.opportunity.adoption_revision_open)
 
     def test_quotation_uses_selected_active_contact_from_same_school(self):
         contact = SchoolContact.objects.create(
