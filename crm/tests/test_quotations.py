@@ -32,6 +32,7 @@ from crm.api.serializers import AdoptionSerializer
 from crm.services.adoption_revisions import (
     AdoptionRevisionError,
     begin_adoption_revision,
+    cancel_adoption_revision,
 )
 from crm.services.adoptions import confirm_adoption
 from crm.services.projections import create_commercial_projection_revision
@@ -335,6 +336,47 @@ class CRMQuotationFromProjectionTests(TestCase):
             context={"request": SimpleNamespace(user=self.admin)},
         ).data["items"][0]
         self.assertIn("supplier_cost", supervisor_data)
+
+    def test_cancel_revision_restores_previous_projection_and_adoption(self):
+        original, _ = self._confirmed_adoption_for_revision()
+        begin_adoption_revision(
+            opportunity=self.opportunity,
+            actor=self.advisor,
+            reason="El colegio evalúa sumar otro grado.",
+        )
+        revision = create_commercial_projection_revision(
+            opportunity=self.opportunity,
+            actor=self.advisor,
+            commercial_line="school_text",
+            grade_lines=[{
+                "service": self.service,
+                "grade": self.grade,
+                "student_count": 20,
+                "section_count": 1,
+            }],
+            items=[{
+                "service": self.service,
+                "grade": self.grade,
+                "product": self.product,
+            }],
+        )
+        self.projection.refresh_from_db()
+        self.assertFalse(self.projection.is_current)
+        self.assertTrue(revision.is_current)
+
+        cancel_adoption_revision(
+            opportunity=self.opportunity,
+            actor=self.advisor,
+        )
+        self.projection.refresh_from_db()
+        revision.refresh_from_db()
+        original.refresh_from_db()
+        self.opportunity.refresh_from_db()
+
+        self.assertTrue(self.projection.is_current)
+        self.assertFalse(revision.is_current)
+        self.assertTrue(original.is_current)
+        self.assertFalse(self.opportunity.adoption_revision_open)
 
     def test_revision_is_blocked_once_purchase_order_exists(self):
         original, _ = self._confirmed_adoption_for_revision()
