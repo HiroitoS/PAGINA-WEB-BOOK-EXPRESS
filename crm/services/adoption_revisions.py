@@ -8,7 +8,12 @@ from django.db import transaction
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
-from crm.models import Adoption, Opportunity
+from crm.models import (
+    Adoption,
+    CommercialProjection,
+    CommercialQuotation,
+    Opportunity,
+)
 from crm.services.history import record_history_event
 from purchasing.models import PurchaseOrder
 from warehouse.models import DistributionOperation
@@ -103,5 +108,73 @@ def begin_adoption_revision(*, opportunity, actor, reason):
         source_type="adoption",
         source_id=adoption.id,
         metadata={"previous_adoption_version": adoption.version},
+    )
+    return locked_opportunity
+
+
+@transaction.atomic
+def cancel_adoption_revision(*, opportunity, actor):
+    """Descarta una revisión incompleta sin tocar la adopción original."""
+    locked_opportunity = (
+        Opportunity.objects.select_for_update()
+        .select_related("school")
+        .get(pk=opportunity.pk)
+    )
+    if not locked_opportunity.adoption_revision_open:
+        raise AdoptionRevisionError(
+            "No existe una ampliación pendiente para cancelar."
+        )
+
+    original = ensure_adoption_revision_uncommitted(locked_opportunity)
+    started_at = locked_opportunity.adoption_revision_started_at
+    if started_at is None:
+        raise AdoptionRevisionError(
+            "La revisión no tiene una fecha de inicio válida."
+        )
+
+    CommercialQuotation.objects.filter(
+        opportunity=locked_opportunity,
+        created_at__gte=started_at,
+    ).filter(
+        status__in=[
+            CommercialQuotation.Status.DRAFT,
+            CommercialQuotation.Status.SENT,
+            CommercialQuotation.Status.ACCEPTED,
+        ],
+    ).update(
+        status=CommercialQuotation.Status.SUPERSEDED,
+        updated_at=timezone.now(),
+    )
+
+    CommercialProjection.objects.filter(
+        opportunity=locked_opportunity,
+        created_at__gte=started_at,
+        is_current=True,
+    ).update(is_current=False, updated_at=timezone.now())
+    previous = (
+        CommercialProjection.objects.filter(
+            opportunity=locked_opportunity,
+            created_at__lt=started_at,
+        ).order_by("-version").first()
+    )
+    if previous is not None and not previous.is_current:
+        previous.is_current = True
+        previous.save(update_fields=["is_current", "updated_at"])
+
+    locked_opportunity.adoption_revision_open = False
+    locked_opportunity.save(
+        update_fields=["adoption_revision_open", "updated_at"]
+    )
+    record_history_event(
+        school=locked_opportunity.school,
+        opportunity=locked_opportunity,
+        actor=actor,
+        category="adoption",
+        event_type="adoption_revision_cancelled",
+        title="Ampliación de adopción cancelada",
+        description="La adopción anterior permanece vigente.",
+        source_type="adoption",
+        source_id=original.id,
+        metadata={"adoption_version": original.version},
     )
     return locked_opportunity
