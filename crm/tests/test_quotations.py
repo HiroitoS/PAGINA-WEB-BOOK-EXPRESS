@@ -211,6 +211,7 @@ class CRMQuotationFromProjectionTests(TestCase):
                 "supplier_discount_percent": Decimal("40"),
             }],
             sale_mode="point_of_sale",
+            service_date=date(2027, 2, 10),
         )
         send_commercial_quotation(quotation=quote, actor=self.admin)
         accept_commercial_quotation(quotation=quote, actor=self.admin)
@@ -300,6 +301,7 @@ class CRMQuotationFromProjectionTests(TestCase):
                 for item in projection2.items.all()
             ],
             sale_mode="point_of_sale",
+            service_date=date(2027, 2, 10),
         )
         send_commercial_quotation(quotation=quote2, actor=self.admin)
         accept_commercial_quotation(quotation=quote2, actor=self.admin)
