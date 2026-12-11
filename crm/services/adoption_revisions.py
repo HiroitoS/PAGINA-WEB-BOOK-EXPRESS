@@ -72,7 +72,6 @@ def begin_adoption_revision(*, opportunity, actor, reason):
 
     locked_opportunity = (
         Opportunity.objects.select_for_update()
-        .select_related("stage", "school")
         .get(pk=opportunity.pk)
     )
 
