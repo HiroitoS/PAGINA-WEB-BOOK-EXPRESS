@@ -339,6 +339,46 @@ class CRMQuotationFromProjectionTests(TestCase):
         ).data["items"][0]
         self.assertIn("supplier_cost", supervisor_data)
 
+    def test_revision_requires_complete_snapshot_and_same_sale_mode(self):
+        from crm.services.adoptions import (
+            AdoptionError, _validate_revision_retains_agreement,
+        )
+
+        original, _ = self._confirmed_adoption_for_revision()
+        prior_line = original.items.get()
+        partial_quote = SimpleNamespace(sale_mode=original.sale_mode)
+
+        with self.assertRaisesMessage(
+            AdoptionError, "no conserva todos los productos",
+        ):
+            _validate_revision_retains_agreement(
+                original, partial_quote, [],
+            )
+
+        changed_mode = SimpleNamespace(sale_mode="consignment")
+        with self.assertRaisesMessage(
+            AdoptionError, "cambia la modalidad",
+        ):
+            _validate_revision_retains_agreement(
+                original, changed_mode, [prior_line],
+            )
+
+        smaller_line = SimpleNamespace(
+            product_id=prior_line.product_id,
+            quantity=prior_line.quantity - 1,
+        )
+        with self.assertRaisesMessage(
+            AdoptionError, "no conserva todos los productos",
+        ):
+            _validate_revision_retains_agreement(
+                original, partial_quote, [smaller_line],
+            )
+
+        # A complete unchanged baseline can be extended safely.
+        _validate_revision_retains_agreement(
+            original, partial_quote, [prior_line],
+        )
+
     def test_cancel_revision_restores_previous_projection_and_adoption(self):
         original, _ = self._confirmed_adoption_for_revision()
         begin_adoption_revision(
