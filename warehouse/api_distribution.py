@@ -596,6 +596,13 @@ class DistributionOperationViewSet(viewsets.ViewSet):
                 raise ValidationError({
                     "adoption_id": "Esta adopción cambió de versión; actualiza la lista.",
                 })
+            if adoption.opportunity.adoption_revision_open:
+                raise ValidationError({
+                    "adoption_id": (
+                        "Hay una ampliación de adopción en preparación. "
+                        "Confirma o cancela la ampliación antes de planificar distribución."
+                    ),
+                })
             old = DistributionOperation.objects.filter(
                 idempotency_key=data["idempotency_key"],
             ).first()
