@@ -55,11 +55,17 @@ def create_orders_from_adoption(*, adoption_id, actor, provider_id=None):
 
     adoption = (
         Adoption.objects.select_for_update()
-        .select_related("school", "campaign")
+        .select_related("school", "campaign", "opportunity")
         .get(pk=adoption_id)
     )
     if not adoption.is_current or not adoption.confirmed_at:
         raise ValidationError("Solo se pueden generar pedidos desde una adopción vigente y confirmada.")
+
+    if adoption.opportunity.adoption_revision_open:
+        raise ValidationError(
+            "Hay una ampliación de adopción en preparación. "
+            "Concluye la nueva versión antes de generar pedidos."
+        )
 
     lines = list(
         adoption.items.select_related("product__provider")
