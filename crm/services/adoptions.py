@@ -28,6 +28,47 @@ def _user_display_name(user):
     return full_name or user.get_username()
 
 
+def _validate_revision_retains_agreement(previous_adoption, quotation, quotation_items):
+    """Prevent a partial quotation from silently replacing an entire adoption.
+
+    A revision is a complete snapshot while purchasing and distribution use
+    one current adoption. Removing/reducing lines or changing the sale mode
+    requires a separately authorized change workflow, not a silent overwrite.
+    """
+    if previous_adoption is None:
+        raise AdoptionError("No existe una adopción vigente para ampliar.")
+
+    if quotation.sale_mode != previous_adoption.sale_mode:
+        raise AdoptionError(
+            "La nueva cotización cambia la modalidad de atención anterior. "
+            "Conserva la modalidad original; para modalidades distintas "
+            "se necesita un acuerdo logístico separado."
+        )
+
+    from collections import defaultdict
+
+    old_quantities = defaultdict(int)
+    for item in previous_adoption.items.all():
+        old_quantities[item.product_id] += item.quantity
+
+    new_quantities = defaultdict(int)
+    for item in quotation_items:
+        new_quantities[item.product_id] += item.quantity
+
+    missing = [
+        product_id for product_id, quantity in old_quantities.items()
+        if new_quantities[product_id] < quantity
+    ]
+    if missing:
+        raise AdoptionError(
+            "La cotización de ampliación no conserva todos los productos "
+            "y cantidades ya adoptados. Vuelve a Proyección, copia los "
+            "productos anteriores y agrega los nuevos antes de confirmar. "
+            "Para retirar o reducir libros se requiere una modificación "
+            "expresa del acuerdo."
+        )
+
+
 @transaction.atomic
 def confirm_adoption(
     *,
@@ -148,6 +189,11 @@ def confirm_adoption(
     if not quotation_items:
         raise AdoptionError(
             "La cotización aceptada no contiene productos."
+        )
+
+    if is_revision:
+        _validate_revision_retains_agreement(
+            previous_adoption, locked_quotation, quotation_items,
         )
 
     won_stages = list(
