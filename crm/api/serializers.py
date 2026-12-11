@@ -3073,6 +3073,17 @@ class AdoptionItemSerializer(serializers.ModelSerializer):
             "name": obj.product.name,
         }
 
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if not _request_can_view_quotation_financials(self):
+            for field_name in (
+                "supplier_cost",
+                "supplier_discount_percent",
+                "school_commission",
+            ):
+                data.pop(field_name, None)
+        return data
+
 
 class AdoptionSerializer(serializers.ModelSerializer):
     advisor = UserSummarySerializer(read_only=True)
