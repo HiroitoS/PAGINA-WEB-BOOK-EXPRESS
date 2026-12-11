@@ -4122,6 +4122,7 @@ class OpportunityViewSet(viewsets.ModelViewSet):
                 AdoptionSerializer(
                     queryset,
                     many=True,
+                    context={"request": request},
                 ).data
             )
 
@@ -4189,7 +4190,7 @@ class OpportunityViewSet(viewsets.ModelViewSet):
         )
 
         return Response(
-            AdoptionSerializer(adoption).data,
+            AdoptionSerializer(adoption, context={"request": request}).data,
             status=status.HTTP_201_CREATED,
         )
 
