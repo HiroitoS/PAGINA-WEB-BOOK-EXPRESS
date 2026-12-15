@@ -106,7 +106,21 @@ def generar_orden_compra_pdf(pedido, *, incluir_costos=True):
     )
 
     logo = _logo_oficial()
-    marca = logo or Paragraph("BOOK EXPRESS", titulo)
+    # La versión transparente tiene letras claras: debe imprimirse sobre
+    # un recuadro negro, igual que los formatos institucionales del CRM.
+    if logo is not None:
+        marca = Table([[logo]], colWidths=[145], hAlign="LEFT")
+        marca.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#0B0B0F")),
+            ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 5),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+            ("TOPPADDING", (0, 0), (-1, -1), 4),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+        ]))
+    else:
+        marca = Paragraph("<b>BOOK EXPRESS</b>", titulo)
     emisor = Paragraph(
         "<b>Distribuidora y Comercializadora Book Express SAC</b>"
         "<br/>RUC 20601658811 · Huancayo, Junín, Perú",
