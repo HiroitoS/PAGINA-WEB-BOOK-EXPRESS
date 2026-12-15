@@ -1,3 +1,4 @@
+from warehouse.stock_origin import numero_guia_lote
 """B3: disponibilidad y reserva de lotes para entregas de adopción.
 
 Reserva física != despacho, venta, GRE emitida ni transferencia de stock.
@@ -30,14 +31,15 @@ def _entries(operation, *, lock=False):
         dispatch__operation__destination_id=operation.source_id,
     ).values("reservation__stock_entry_id")
     qs = StockEntry.objects.filter(
+        Q(receipt_line__order_item__order__school_id=operation.school_id)
+        | Q(direct_line__school_allocations__school_id=operation.school_id),
         product_id__in=product_ids,
-        receipt_line__order_item__order__school_id=operation.school_id,
     ).filter(
         Q(initial_location__location_id=operation.source_id)
         | Q(pk__in=traveled)
         | Q(pk__in=delivered)
     ).select_related(
-        "initial_location", "product", "receipt_line__receipt",
+        "initial_location", "product", "receipt_line__receipt", "direct_line__receipt",
     ).order_by("pk")
     # No DISTINCT junto a FOR UPDATE: PostgreSQL no permite esa combinación.
     if lock:
@@ -76,7 +78,7 @@ def resumen_preparacion(operation):
             "stock_entry_id": entry.pk,
             "product_id": entry.product_id,
             "product": entry.product.name,
-            "receipt_number": entry.receipt_line.receipt.document_number,
+            "receipt_number": numero_guia_lote(entry),
             "physical_at_origin": actual,
             "reserved_global": reserved,
             "free": max(0, actual - reserved),
@@ -117,7 +119,7 @@ def resumen_preparacion(operation):
             {
                 "id": row.pk, "stock_entry_id": row.stock_entry_id,
                 "product": row.stock_entry.product.name,
-                "receipt_number": row.stock_entry.receipt_line.receipt.document_number,
+                "receipt_number": numero_guia_lote(row.stock_entry),
                 "quantity": row.quantity, "counted_quantity": row.counted_quantity,
                 "status": row.status,
             }
