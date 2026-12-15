@@ -175,6 +175,11 @@ class DirectReceiptSchoolAllocation(TimeStampedModel):
         related_name="direct_warehouse_allocations",
     )
     quantity = models.PositiveIntegerField(validators=[MinValueValidator(1)])
+    # Referencia optativa por colegio; el personal de Almacén NO calcula
+    # descuentos ni liquidaciones de las editoriales.
+    unit_cost_reference = models.DecimalField(
+        max_digits=12, decimal_places=2, null=True, blank=True,
+    )
 
     class Meta:
         constraints = [
