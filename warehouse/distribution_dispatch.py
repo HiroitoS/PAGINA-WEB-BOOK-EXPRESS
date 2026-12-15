@@ -15,6 +15,7 @@ from django.shortcuts import get_object_or_404
 from accounts.permissions import usuario_tiene_permiso
 from django.utils import timezone
 
+from warehouse.stock_origin import numero_guia_lote
 from warehouse.models import (
     DistributionArrivalIncident, DistributionDispatch, DistributionDispatchLine,
     DistributionOperation, DistributionOperationEvent, DistributionStockReservation,
@@ -182,7 +183,7 @@ def output_dispatch(operation):
             "id": row.pk,
             "reservation_id": row.reservation_id,
             "product": row.reservation.stock_entry.product.name,
-            "receipt_number": row.reservation.stock_entry.receipt_line.receipt.document_number,
+            "receipt_number": numero_guia_lote(row.reservation.stock_entry),
             "quantity": row.quantity,
             "stock_entry_id": row.reservation.stock_entry_id,
         } for row in lines],
