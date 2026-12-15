@@ -12,7 +12,10 @@ from rest_framework.response import Response
 
 from accounts.permissions import usuario_tiene_permiso
 from catalog.models import Provider
-from warehouse.direct_receiving import crear_ingreso_directo, actualizar_ingreso_directo
+from warehouse.direct_receiving import (
+    crear_ingreso_directo, actualizar_ingreso_directo, solicitar_aprobacion_directa,
+    devolver_guia_directa, validar_ingreso_directo,
+)
 from warehouse.models import DirectGoodsReceipt
 
 
@@ -88,13 +91,16 @@ class DirectReceiptOutput(serializers.ModelSerializer):
     lines = DirectLineOutput(many=True)
     quantity_documented = serializers.SerializerMethodField()
     quantity_physical = serializers.SerializerMethodField()
+    quantity_conforming = serializers.SerializerMethodField()
+    quantity_observed = serializers.SerializerMethodField()
 
     class Meta:
         model = DirectGoodsReceipt
         fields = (
             "id", "provider", "editorial", "guide_number", "guide_date",
             "received_on", "notes", "status", "created_by", "created_at",
-            "quantity_documented", "quantity_physical", "lines",
+            "quantity_documented", "quantity_physical", "quantity_conforming",
+            "quantity_observed", "validated_at", "lines",
         )
 
     def get_quantity_documented(self, obj):
@@ -102,6 +108,12 @@ class DirectReceiptOutput(serializers.ModelSerializer):
 
     def get_quantity_physical(self, obj):
         return sum(row.quantity_physical for row in obj.lines.all())
+
+    def get_quantity_conforming(self, obj):
+        return sum(row.quantity_accepted for row in obj.lines.all())
+
+    def get_quantity_observed(self, obj):
+        return sum(row.quantity_observed for row in obj.lines.all())
 
 
 class DirectGoodsReceiptViewSet(viewsets.ReadOnlyModelViewSet):
@@ -148,3 +160,35 @@ class DirectGoodsReceiptViewSet(viewsets.ReadOnlyModelViewSet):
             raise ValidationError({"detail": "Los datos de la guía están duplicados."}) from exc
         receipt = self.get_queryset().get(pk=receipt.pk)
         return Response(self.get_serializer(receipt).data)
+
+    @action(detail=True, methods=["post"], url_path="solicitar-aprobacion")
+    def submit(self, request, pk=None):
+        receipt = self.get_object()
+        try:
+            solicitar_aprobacion_directa(actor=request.user, receipt_id=receipt.pk)
+        except DjangoValidationError as exc:
+            raise ValidationError({"detail": exc.messages}) from exc
+        return Response(self.get_serializer(self.get_queryset().get(pk=receipt.pk)).data)
+
+    @action(detail=True, methods=["post"], url_path="devolver")
+    def return_to_draft(self, request, pk=None):
+        receipt = self.get_object()
+        try:
+            devolver_guia_directa(actor=request.user, receipt_id=receipt.pk)
+        except DjangoValidationError as exc:
+            raise ValidationError({"detail": exc.messages}) from exc
+        return Response(self.get_serializer(self.get_queryset().get(pk=receipt.pk)).data)
+
+    @action(detail=True, methods=["post"], url_path="validar")
+    def validate_stock(self, request, pk=None):
+        receipt = self.get_object()
+        try:
+            record, created = validar_ingreso_directo(actor=request.user, receipt_id=receipt.pk)
+        except DjangoValidationError as exc:
+            raise ValidationError({"detail": exc.messages}) from exc
+        return Response({
+            **self.get_serializer(self.get_queryset().get(pk=record.pk)).data,
+            "stock_added": created,
+            "message": "Existencias registradas." if created
+                       else "La guía ya estaba validada; no se duplicó el inventario.",
+        })
