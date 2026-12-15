@@ -19,7 +19,10 @@ GRIS = colors.HexColor("#515B6B")
 CLARO = colors.HexColor("#F4F5F7")
 NEGRO = colors.HexColor("#292B32")
 BORDE = colors.HexColor("#D8DBE0")
-MARCA_LOGO = "logo-book-express-negro-recortado.png"
+MARCA_LOGOS = (
+    "logo-book-express-transparente.png",
+    "logo-book-express-negro-recortado.png",
+)
 
 
 def _parrafo(value, style):
@@ -37,16 +40,18 @@ def _logo_oficial():
     el logo a assets/brand dentro del backend antes de publicar.
     """
     configurado = getattr(settings, "BOOK_EXPRESS_LOGO_PATH", None)
-    rutas = [
-        Path(configurado) if configurado else None,
-        Path(settings.BASE_DIR) / "assets" / "brand" / MARCA_LOGO,
-        Path(settings.BASE_DIR).parent / "bookexpress_frontend" / "src" / "assets" / "brand" / MARCA_LOGO,
-    ]
+    rutas = [Path(configurado)] if configurado else []
+    for archivo in MARCA_LOGOS:
+        rutas.extend((
+            Path(settings.BASE_DIR) / "assets" / "brand" / archivo,
+            Path(settings.BASE_DIR).parent / "bookexpress_frontend"
+            / "src" / "assets" / "brand" / archivo,
+        ))
     for ruta in rutas:
         if ruta and ruta.is_file():
             try:
                 ancho, alto = ImageReader(str(ruta)).getSize()
-                escala = min(35 * mm / ancho, 14 * mm / alto)
+                escala = min(46 * mm / ancho, 20 * mm / alto)
                 return Image(str(ruta), width=ancho * escala, height=alto * escala)
             except (OSError, ValueError):
                 continue
@@ -109,18 +114,18 @@ def generar_orden_compra_pdf(pedido, *, incluir_costos=True):
     )
     identificacion = Paragraph(
         f"<b>{'ORDEN DE COMPRA' if incluir_costos else 'SOLICITUD DE LIBROS'}</b><br/>N.º {numero}"
-        f"<br/><font size='8'>Aprobada: {fecha:%d/%m/%Y}</font>",
+        f"<br/><font size='8'>Fecha de aprobación: {fecha:%d/%m/%Y}</font>",
         principal,
     )
     cabecera = Table(
         [[marca, emisor, identificacion]],
-        colWidths=[115, ancho - 115 - 235, 235],
+        colWidths=[145, ancho - 145 - 190, 190],
         hAlign="LEFT",
     )
     cabecera.setStyle(TableStyle([
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
         ("ALIGN", (2, 0), (2, 0), "RIGHT"),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 11),
         ("LINEBELOW", (0, 0), (-1, -1), 1.2, ROJO),
     ]))
 
@@ -144,7 +149,7 @@ def generar_orden_compra_pdf(pedido, *, incluir_costos=True):
         _parrafo("N.º", encabezado),
         _parrafo("Código", encabezado),
         _parrafo("Producto / material educativo", encabezado),
-        _parrafo("Cantidad", encabezado_derecha),
+        _parrafo("Unidades", encabezado_derecha),
     ]]
     if incluir_costos:
         filas[0].extend([
@@ -197,7 +202,7 @@ def generar_orden_compra_pdf(pedido, *, incluir_costos=True):
         )
     else:
         fila_totales = [
-            _parrafo(f"Productos: {len(detalles)}", encabezado),
+            _parrafo(f"Productos distintos: {len(detalles)}", encabezado),
             _parrafo(f"TOTAL DE UNIDADES SOLICITADAS: {unidades}", encabezado_derecha),
         ]
         anchos_totales = [ancho - 265, 265]
@@ -212,7 +217,7 @@ def generar_orden_compra_pdf(pedido, *, incluir_costos=True):
         ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
     ]))
     contenido = [
-        cabecera, Spacer(1, 8), informacion, Spacer(1, 9),
+        cabecera, Spacer(1, 11), informacion, Spacer(1, 12),
         tabla, Spacer(1, 8), totales, Spacer(1, 7),
         _parrafo(observacion, pequeno),
     ]
