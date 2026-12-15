@@ -100,6 +100,7 @@ class DirectGoodsReceipt(TimeStampedModel):
     class Status(models.TextChoices):
         DRAFT = "draft", "Borrador"
         SUBMITTED = "submitted", "En revisión"
+        VALIDATED = "validated", "Validada"
         CANCELLED = "cancelled", "Anulada"
 
     provider = models.ForeignKey(
@@ -117,6 +118,11 @@ class DirectGoodsReceipt(TimeStampedModel):
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
         related_name="warehouse_direct_receipts_created",
     )
+    validated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
+        null=True, blank=True, related_name="warehouse_direct_receipts_validated",
+    )
+    validated_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         ordering = ["-created_at", "-pk"]
