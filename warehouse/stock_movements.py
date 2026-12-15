@@ -37,7 +37,7 @@ def registrar_cortesia(
         raise ValidationError("Los datos de la cortesía superan la longitud permitida.")
 
     try:
-        entry = StockEntry.objects.select_for_update().select_related(
+        entry = StockEntry.objects.select_for_update(of=("self",)).select_related(
             "receipt_line__order_item__order", "product",
         ).get(pk=stock_entry_id)
     except StockEntry.DoesNotExist:
