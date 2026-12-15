@@ -192,3 +192,69 @@ class DirectGoodsReceiptViewSet(viewsets.ReadOnlyModelViewSet):
             "message": "Existencias registradas." if created
                        else "La guía ya estaba validada; no se duplicó el inventario.",
         })
+
+    @action(detail=False, methods=["get"], url_path="resumen-colegios")
+    def school_summary(self, request):
+        """Atribuciones a la fecha de recepción; NO disponibilidad actual."""
+        from collections import defaultdict
+        from decimal import Decimal
+
+        records = DirectGoodsReceipt.objects.filter(
+            status=DirectGoodsReceipt.Status.VALIDATED,
+        ).select_related("provider").prefetch_related(
+            "lines__school_allocations__school",
+        )
+        result = defaultdict(lambda: {
+            "products": set(), "units": 0, "valued_units": 0,
+            "unvalued_units": 0, "partial_value": Decimal("0"),
+        })
+        for receipt in records:
+            for line in receipt.lines.all():
+                units_assigned = 0
+                for allocation in line.school_allocations.all():
+                    units_assigned += allocation.quantity
+                    key = (receipt.provider_id, receipt.provider.name,
+                           allocation.school_id, allocation.school.name)
+                    info = result[key]
+                    info["products"].add(line.product_id)
+                    info["units"] += allocation.quantity
+                    cost = (allocation.unit_cost_reference
+                            if allocation.unit_cost_reference is not None
+                            else line.unit_cost_reference)
+                    if cost is None:
+                        info["unvalued_units"] += allocation.quantity
+                    else:
+                        info["valued_units"] += allocation.quantity
+                        info["partial_value"] += cost * allocation.quantity
+                general = line.quantity_accepted - units_assigned
+                if general:
+                    key = (receipt.provider_id, receipt.provider.name,
+                           None, "Stock general")
+                    info = result[key]
+                    info["products"].add(line.product_id)
+                    info["units"] += general
+                    if line.unit_cost_reference is None:
+                        info["unvalued_units"] += general
+                    else:
+                        info["valued_units"] += general
+                        info["partial_value"] += line.unit_cost_reference * general
+        rows = [{
+            "editorial_id": provider_id, "editorial": provider_name,
+            "school_id": school_id, "school": school_name,
+            "products": len(summary["products"]), "units": summary["units"],
+            "value_reference": (
+                str(summary["partial_value"]) if not summary["unvalued_units"] else None
+            ),
+            "partial_value": str(summary["partial_value"]),
+            "unvalued_units": summary["unvalued_units"],
+            "valuation_complete": summary["unvalued_units"] == 0,
+        } for (provider_id, provider_name, school_id, school_name),
+            summary in result.items()]
+        rows.sort(key=lambda x: (x["editorial"].casefold(), x["school"].casefold()))
+        return Response({
+            "results": rows,
+            "note": (
+                "Atribución histórica de unidades conformes por guía y colegio. "
+                "No representa stock vigente, reserva, liquidación ni factura."
+            ),
+        })
