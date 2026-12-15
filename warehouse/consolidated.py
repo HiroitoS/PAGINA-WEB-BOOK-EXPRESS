@@ -36,7 +36,10 @@ def consultar_consolidado(*, grupo="editorial", query="", page=1, provider_id=No
     if provider_id is not None:
         qs = qs.filter(product__provider_id=provider_id)
     if school_id is not None:
-        qs = qs.filter(receipt_line__order_item__order__school_id=school_id)
+        qs = qs.filter(
+            Q(receipt_line__order_item__order__school_id=school_id)
+            | Q(direct_line__school_allocations__school_id=school_id)
+        ).distinct()
     if query:
         qs = qs.filter(
             Q(product__name__icontains=query)
@@ -44,7 +47,9 @@ def consultar_consolidado(*, grupo="editorial", query="", page=1, provider_id=No
             | Q(product__provider__name__icontains=query)
             | Q(receipt_line__order_item__order__school_name_snapshot__icontains=query)
             | Q(receipt_line__receipt__document_number__icontains=query)
-        )
+            | Q(direct_line__receipt__guide_number__icontains=query)
+            | Q(direct_line__school_allocations__school__name__icontains=query)
+        ).distinct()
     entries = list(qs)
     positions = posiciones_lotes(entries)
     move_totals = {
@@ -75,21 +80,24 @@ def consultar_consolidado(*, grupo="editorial", query="", page=1, provider_id=No
     def add(entry, *, location_id, available=0, observed=0):
         if not available and not observed:
             return
-        item = entry.receipt_line.order_item
-        order = item.order
+        order = entry.receipt_line.order_item.order if entry.receipt_line_id else None
         provider = entry.product.provider
         if grupo == "editorial":
             dimension_id = provider.pk
             dimension_name = provider.name
         elif grupo == "colegio":
-            dimension_id = order.school_id
-            # El nombre de referencia es histórico y puede ser más fiable
-            # que el nombre actual del colegio.
-            dimension_name = (
-                order.school_name_snapshot
-                or (order.school.name if order.school_id else "")
-                or "Sin colegio de origen"
-            )
+            if order:
+                dimension_id = order.school_id
+                dimension_name = (
+                    order.school_name_snapshot
+                    or (order.school.name if order.school_id else "")
+                    or "Sin colegio de origen"
+                )
+            else:
+                # Con origen directo hay atribuciones potencialmente múltiples.
+                # No presentar todo el lote como stock exclusivo de un colegio.
+                dimension_id = None
+                dimension_name = "Guía directa (sin reserva por colegio)"
         else:
             dimension_id = location_id
             dimension_name = locations.get(location_id, "Sin ubicación asignada")
@@ -201,7 +209,8 @@ def consultar_consolidado(*, grupo="editorial", query="", page=1, provider_id=No
             "valorizacion_completa": complete,
         },
         "nota": (
-            "Por colegio se muestra el origen del pedido, no una reserva vigente. "
+            "Por colegio se muestra el origen del pedido; las guías directas "
+            "pueden tener varios destinatarios y se agrupan sin reservar stock. "
             "Los traslados no aumentan el inventario general. "
             "En tránsito es una categoría temporal, no una ubicación física ni una venta. "
             "Los valores corresponden al costo histórico y no son deuda de editorial."
