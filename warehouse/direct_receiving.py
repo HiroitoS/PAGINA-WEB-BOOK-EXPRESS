@@ -5,6 +5,7 @@ contable y logística requerirá integrar StockEntry sin romper sus lectores.
 """
 from django.core.exceptions import ValidationError
 from django.db import transaction
+from django.utils import timezone
 from django.db.models.functions import Trim, Upper
 
 from accounts.permissions import usuario_tiene_permiso
@@ -12,7 +13,7 @@ from catalog.models import Product, Provider
 from crm.models import School
 from warehouse.models import (
     DirectGoodsReceipt, DirectGoodsReceiptLine, DirectReceiptSchoolAllocation,
-    GoodsReceipt, WarehouseLocation,
+    GoodsReceipt, StockEntry, StockEntryLocation, WarehouseLocation,
 )
 
 
@@ -168,3 +169,92 @@ def actualizar_ingreso_directo(*, actor, receipt_id, provider_id,
             for item in row.get("schools", [])
         ])
     return receipt
+
+
+@transaction.atomic
+def solicitar_aprobacion_directa(*, actor, receipt_id):
+    _autorizar(actor)
+    receipt = DirectGoodsReceipt.objects.select_for_update().get(pk=receipt_id)
+    if receipt.status != DirectGoodsReceipt.Status.DRAFT:
+        raise ValidationError("Solo se puede enviar un borrador a revisión.")
+    if not receipt.lines.exists():
+        raise ValidationError("La guía debe contener productos.")
+    receipt.status = DirectGoodsReceipt.Status.SUBMITTED
+    receipt.save(update_fields=["status", "updated_at"])
+    return receipt
+
+
+@transaction.atomic
+def devolver_guia_directa(*, actor, receipt_id):
+    if not actor or not actor.is_authenticated or not usuario_tiene_permiso(
+        actor, "warehouse.validate_receiving",
+    ):
+        raise ValidationError("No tienes permiso para devolver recepciones.")
+    receipt = DirectGoodsReceipt.objects.select_for_update().get(pk=receipt_id)
+    if receipt.status != DirectGoodsReceipt.Status.SUBMITTED:
+        raise ValidationError("Solo una guía en revisión puede volver a borrador.")
+    receipt.status = DirectGoodsReceipt.Status.DRAFT
+    receipt.save(update_fields=["status", "updated_at"])
+    return receipt
+
+
+@transaction.atomic
+def validar_ingreso_directo(*, actor, receipt_id):
+    """Contabiliza exactamente una vez los libros conformes de una guía real.
+
+    El colegio es referencia logística del lote, no una reserva ni despacho.
+    La operación completa es atómica, incluso bajo solicitudes repetidas.
+    """
+    if not actor or not actor.is_authenticated or not usuario_tiene_permiso(
+        actor, "warehouse.validate_receiving",
+    ):
+        raise ValidationError("No tienes permiso para validar recepciones.")
+    receipt = DirectGoodsReceipt.objects.select_for_update().get(pk=receipt_id)
+    if receipt.status == DirectGoodsReceipt.Status.VALIDATED:
+        return receipt, False
+    if receipt.status != DirectGoodsReceipt.Status.SUBMITTED:
+        raise ValidationError("Envía primero la guía a revisión.")
+    if receipt.created_by_id == actor.pk and not actor.is_superuser:
+        raise ValidationError("La misma persona no puede registrar y validar su guía.")
+    # Protección contra alta por ambos circuitos, tras abrir el borrador.
+    Provider.objects.select_for_update().get(pk=receipt.provider_id)
+    _verificar_guia_disponible(
+        receipt.provider_id, _normalizar_guia(receipt.guide_number),
+        exclude_id=receipt.pk,
+    )
+    lines = list(receipt.lines.select_related("product", "location").prefetch_related(
+        "school_allocations",
+    ).select_for_update().order_by("pk"))
+    if not lines:
+        raise ValidationError("No hay productos para registrar.")
+    for line in lines:
+        if line.product.provider_id != receipt.provider_id:
+            raise ValidationError("Un producto ya no pertenece a la editorial indicada.")
+        if not line.location.is_active:
+            raise ValidationError("La ubicación seleccionada ya no está activa.")
+        if sum(item.quantity for item in line.school_allocations.all()) > line.quantity_accepted:
+            raise ValidationError("Las cantidades por colegio exceden el total conforme.")
+        if line.quantity_physical != line.quantity_accepted + line.quantity_observed:
+            raise ValidationError("Las cantidades físicas no cuadran.")
+        entry = StockEntry.objects.create(
+            direct_line=line, product=line.product,
+            quantity_available=line.quantity_accepted,
+            quantity_quarantined=line.quantity_observed,
+            quantity_extra=max(0, line.quantity_physical - line.quantity_documented
+                               - line.quantity_observed),
+            unit_cost_snapshot=line.unit_cost_reference,
+            posted_by=actor,
+        )
+        StockEntryLocation.objects.create(
+            stock_entry=entry, location=line.location,
+            origin=StockEntryLocation.Origin.RECEIPT,
+            available_at_assignment=entry.quantity_available,
+            observed_at_assignment=entry.quantity_quarantined,
+            assigned_by=actor,
+            notes=f"Guía directa {receipt.guide_number}",
+        )
+    receipt.status = DirectGoodsReceipt.Status.VALIDATED
+    receipt.validated_by = actor
+    receipt.validated_at = timezone.now()
+    receipt.save(update_fields=["status", "validated_by", "validated_at", "updated_at"])
+    return receipt, True
