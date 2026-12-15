@@ -1,3 +1,4 @@
+from warehouse.stock_origin import numero_guia_lote, nombre_colegio_lote, id_recepcion_erp, colegios_referencia_lote
 """API de traslados confirmados: movimientos, historial y saldos verificables."""
 from datetime import date
 
@@ -164,7 +165,6 @@ class StockTransferViewSet(viewsets.ViewSet):
     @staticmethod
     def _movimiento(move):
         entry = move.stock_entry
-        order = entry.receipt_line.order_item.order
         return {
             "id": move.pk,
             "stock_entry_id": entry.pk,
@@ -177,9 +177,9 @@ class StockTransferViewSet(viewsets.ViewSet):
             "product": entry.product.name,
             "editorial": entry.product.provider.name,
             "product_code": entry.product.code,
-            "school": order.school_name_snapshot or "Pedido independiente",
-            "guide": entry.receipt_line.receipt.document_number,
-            "receipt_id": entry.receipt_line.receipt_id,
+            "school": nombre_colegio_lote(entry),
+            "guide": numero_guia_lote(entry),
+            "receipt_id": id_recepcion_erp(entry),
             "source": move.source.name,
             "source_id": move.source_id,
             "destination": move.destination.name,
@@ -236,19 +236,15 @@ class StockTransferViewSet(viewsets.ViewSet):
         for entry in entries:
             if balances.get((entry.pk, location_id), 0) - reserved.get(entry.pk, 0) <= 0:
                 continue
-            order = entry.receipt_line.order_item.order
-            receipt = entry.receipt_line.receipt
             provider = entry.product.provider
             providers[provider.pk] = {"id": provider.pk, "name": provider.name}
-            if order.school_id:
-                schools[order.school_id] = {
-                    "id": order.school_id,
-                    "name": order.school_name_snapshot or order.school.name,
-                }
-            documents[receipt.pk] = {
-                "id": receipt.pk,
-                "number": receipt.document_number,
-                "type": receipt.document_type,
+            for school_id, name in colegios_referencia_lote(entry):
+                schools[school_id] = {"id": school_id, "name": name}
+            document_key = f"erp:{entry.receipt_line.receipt_id}" if entry.receipt_line_id else f"direct:{entry.direct_line.receipt_id}"
+            documents[document_key] = {
+                "id": id_recepcion_erp(entry),
+                "number": numero_guia_lote(entry),
+                "type": "guide",
                 "provider": provider.name,
             }
         return Response({
@@ -274,7 +270,7 @@ class StockTransferViewSet(viewsets.ViewSet):
         if provider_id:
             qs = qs.filter(product__provider_id=provider_id)
         if school_id:
-            qs = qs.filter(receipt_line__order_item__order__school_id=school_id)
+            qs = qs.filter(Q(receipt_line__order_item__order__school_id=school_id) | Q(direct_line__school_allocations__school_id=school_id)).distinct()
         if receipt_id:
             qs = qs.filter(receipt_line__receipt_id=receipt_id)
         if q:
@@ -282,7 +278,9 @@ class StockTransferViewSet(viewsets.ViewSet):
                 Q(product__name__icontains=q)
                 | Q(product__provider__name__icontains=q)
                 | Q(receipt_line__receipt__document_number__icontains=q)
+                | Q(direct_line__receipt__guide_number__icontains=q)
                 | Q(receipt_line__order_item__order__school_name_snapshot__icontains=q)
+                | Q(direct_line__school_allocations__school__name__icontains=q)
             )
         entries = list(qs)
         balances = posiciones_lotes(entries)
@@ -303,12 +301,12 @@ class StockTransferViewSet(viewsets.ViewSet):
                 "id": e.pk,
                 "product": e.product.name,
                 "editorial": e.product.provider.name,
-                "guide": e.receipt_line.receipt.document_number,
-                "receipt_id": e.receipt_line.receipt_id,
-                "document_type": e.receipt_line.receipt.document_type,
+                "guide": numero_guia_lote(e),
+                "receipt_id": id_recepcion_erp(e),
+                "document_type": "guide" if e.direct_line_id else e.receipt_line.receipt.document_type,
                 "provider_id": e.product.provider_id,
-                "school_id": e.receipt_line.order_item.order.school_id,
-                "school": e.receipt_line.order_item.order.school_name_snapshot,
+                "school_id": (e.receipt_line.order_item.order.school_id if e.receipt_line_id else None),
+                "school": nombre_colegio_lote(e),
                 "available": balances[(e.pk, location_id)] - reserved.get(e.pk, 0),
                 "physical": balances[(e.pk, location_id)],
                 "reserved": reserved.get(e.pk, 0),
@@ -356,7 +354,7 @@ class StockTransferViewSet(viewsets.ViewSet):
         rows = [{
             "id": entry.pk, "product": entry.product.name,
             "editorial": entry.product.provider.name,
-            "school": entry.receipt_line.order_item.order.school_name_snapshot,
+            "school": nombre_colegio_lote(entry),
             "available": max(0, balances.get((entry.pk, source_id), 0) - reserved.get(entry.pk, 0)),
             "physical": balances.get((entry.pk, source_id), 0),
             "reserved": reserved.get(entry.pk, 0),
