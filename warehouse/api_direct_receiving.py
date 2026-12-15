@@ -258,3 +258,40 @@ class DirectGoodsReceiptViewSet(viewsets.ReadOnlyModelViewSet):
                 "No representa stock vigente, reserva, liquidación ni factura."
             ),
         })
+
+    @action(detail=False, methods=["get"], url_path="opciones")
+    def options(self, request):
+        """Selectores mínimos para Almacén; no requiere permisos comerciales."""
+        from catalog.models import Product
+        from crm.models import School
+        from warehouse.models import WarehouseLocation
+
+        self.get_queryset()  # Comprueba permiso de lectura de Almacén.
+        provider_id = request.query_params.get("editorial_id", "")
+        query = request.query_params.get("buscar", "").strip()
+        if len(query) > 100:
+            raise ValidationError({"buscar": "Búsqueda demasiado larga."})
+        if provider_id and (not provider_id.isdecimal() or int(provider_id) < 1):
+            raise ValidationError({"editorial_id": "Editorial no válida."})
+        products = Product.objects.select_related("provider").exclude(code="").order_by(
+            "name", "pk",
+        )
+        if provider_id:
+            from django.db.models import Q
+            products = products.filter(provider_id=int(provider_id))
+            if query:
+                products = products.filter(
+                    Q(name__icontains=query) | Q(code__icontains=query),
+                )
+        else:
+            products = products.none()
+        return Response({
+            "editoriales": list(Provider.objects.order_by("name").values("id", "name")),
+            "colegios": list(School.objects.filter(is_active=True).order_by("name").values(
+                "id", "name",
+            )),
+            "ubicaciones": list(WarehouseLocation.objects.filter(
+                is_active=True,
+            ).order_by("name").values("id", "name", "kind")),
+            "productos": list(products.values("id", "name", "code")[:100]),
+        })
