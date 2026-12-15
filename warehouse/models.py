@@ -400,6 +400,11 @@ class StockEntry(TimeStampedModel):
     """
     receipt_line = models.OneToOneField(
         GoodsReceiptLine, on_delete=models.PROTECT, related_name="stock_entry",
+        null=True, blank=True,
+    )
+    direct_line = models.OneToOneField(
+        DirectGoodsReceiptLine, on_delete=models.PROTECT,
+        related_name="stock_entry", null=True, blank=True,
     )
     product = models.ForeignKey(
         "catalog.Product", on_delete=models.PROTECT, related_name="warehouse_entries",
@@ -419,6 +424,11 @@ class StockEntry(TimeStampedModel):
             models.CheckConstraint(
                 condition=Q(quantity_extra__lte=F("quantity_available")),
                 name="wh_stock_extra_within_available",
+            ),
+            models.CheckConstraint(
+                condition=(Q(receipt_line__isnull=False, direct_line__isnull=True)
+                           | Q(receipt_line__isnull=True, direct_line__isnull=False)),
+                name="wh_stock_exactly_one_receipt_origin",
             ),
         ]
 
