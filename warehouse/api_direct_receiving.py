@@ -19,6 +19,10 @@ from warehouse.models import DirectGoodsReceipt
 class SchoolSplitInput(serializers.Serializer):
     school_id = serializers.IntegerField(min_value=1)
     quantity = serializers.IntegerField(min_value=1)
+    unit_cost_reference = serializers.DecimalField(
+        max_digits=12, decimal_places=2, min_value=0,
+        required=False, allow_null=True,
+    )
 
 
 class DirectLineInput(serializers.Serializer):
@@ -60,6 +64,7 @@ class SchoolSplitOutput(serializers.Serializer):
     school_id = serializers.IntegerField()
     school = serializers.CharField(source="school.name")
     quantity = serializers.IntegerField()
+    unit_cost_reference = serializers.DecimalField(max_digits=12, decimal_places=2)
 
 
 class DirectLineOutput(serializers.Serializer):
