@@ -43,10 +43,16 @@ def registrar_cortesia(
     except StockEntry.DoesNotExist:
         raise ValidationError("No existe la entrada de mercadería seleccionada.")
 
-    origen = entry.receipt_line.order_item.order
-    if origen.school_id is None or origen.school_id != school_id:
+    if entry.receipt_line_id:
+        origen = entry.receipt_line.order_item.order
+        colegio_coincide = origen.school_id == school_id
+    else:
+        colegio_coincide = entry.direct_line.school_allocations.filter(
+            school_id=school_id,
+        ).exists()
+    if not colegio_coincide:
         raise ValidationError(
-            "La cortesía debe salir de la mercadería asignada al mismo colegio."
+            "La cortesía debe salir de mercadería vinculada al mismo colegio."
         )
 
     anterior = StockMovement.objects.filter(idempotency_key=idempotency_key).first()
