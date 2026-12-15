@@ -17,8 +17,8 @@ class Migration(migrations.Migration):
             name="DirectGoodsReceipt",
             fields=[
                 ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
-                ("created_at", models.DateTimeField(auto_now_add=True)),
-                ("updated_at", models.DateTimeField(auto_now=True)),
+                ("created_at", models.DateTimeField(auto_now_add=True, verbose_name="Fecha de creación")),
+                ("updated_at", models.DateTimeField(auto_now=True, verbose_name="Fecha de actualización")),
                 ("guide_number", models.CharField(max_length=100)),
                 ("guide_date", models.DateField()),
                 ("received_on", models.DateField()),
@@ -39,8 +39,8 @@ class Migration(migrations.Migration):
             name="DirectGoodsReceiptLine",
             fields=[
                 ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
-                ("created_at", models.DateTimeField(auto_now_add=True)),
-                ("updated_at", models.DateTimeField(auto_now=True)),
+                ("created_at", models.DateTimeField(auto_now_add=True, verbose_name="Fecha de creación")),
+                ("updated_at", models.DateTimeField(auto_now=True, verbose_name="Fecha de actualización")),
                 ("quantity_documented", models.PositiveIntegerField()),
                 ("quantity_physical", models.PositiveIntegerField()),
                 ("quantity_accepted", models.PositiveIntegerField()),
@@ -63,8 +63,8 @@ class Migration(migrations.Migration):
             name="DirectReceiptSchoolAllocation",
             fields=[
                 ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
-                ("created_at", models.DateTimeField(auto_now_add=True)),
-                ("updated_at", models.DateTimeField(auto_now=True)),
+                ("created_at", models.DateTimeField(auto_now_add=True, verbose_name="Fecha de creación")),
+                ("updated_at", models.DateTimeField(auto_now=True, verbose_name="Fecha de actualización")),
                 ("quantity", models.PositiveIntegerField(validators=[
                     django.core.validators.MinValueValidator(1)])),
                 ("line", models.ForeignKey(
