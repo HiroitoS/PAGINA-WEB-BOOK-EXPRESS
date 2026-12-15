@@ -89,6 +89,101 @@ class WarehouseFairEvent(TimeStampedModel):
         return self.name
 
 
+
+class DirectGoodsReceipt(TimeStampedModel):
+    """Guía física real, sin adopción ni orden ERP: captura controlada.
+
+    No genera StockEntry hasta que el origen directo se integre y se apruebe
+    transaccionalmente. Evita fabricar pedidos históricos.
+    """
+
+    class Status(models.TextChoices):
+        DRAFT = "draft", "Borrador"
+        SUBMITTED = "submitted", "En revisión"
+        CANCELLED = "cancelled", "Anulada"
+
+    provider = models.ForeignKey(
+        "catalog.Provider", on_delete=models.PROTECT,
+        related_name="warehouse_direct_receipts",
+    )
+    guide_number = models.CharField(max_length=100)
+    guide_date = models.DateField()
+    received_on = models.DateField()
+    status = models.CharField(
+        max_length=12, choices=Status.choices, default=Status.DRAFT,
+    )
+    notes = models.TextField(blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
+        related_name="warehouse_direct_receipts_created",
+    )
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+        constraints = [
+            models.UniqueConstraint(
+                Upper(Trim("guide_number")), "provider",
+                condition=~Q(status="cancelled"),
+                name="wh_direct_guide_provider_unique",
+            ),
+        ]
+
+
+class DirectGoodsReceiptLine(TimeStampedModel):
+    receipt = models.ForeignKey(
+        DirectGoodsReceipt, on_delete=models.PROTECT, related_name="lines",
+    )
+    product = models.ForeignKey(
+        "catalog.Product", on_delete=models.PROTECT,
+        related_name="direct_receipt_lines",
+    )
+    location = models.ForeignKey(
+        WarehouseLocation, on_delete=models.PROTECT,
+        related_name="direct_receipt_lines",
+    )
+    quantity_documented = models.PositiveIntegerField()
+    quantity_physical = models.PositiveIntegerField()
+    quantity_accepted = models.PositiveIntegerField()
+    quantity_observed = models.PositiveIntegerField(default=0)
+    unit_cost_reference = models.DecimalField(
+        max_digits=12, decimal_places=2, null=True, blank=True,
+    )
+    notes = models.CharField(max_length=500, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["receipt", "product", "location"],
+                name="wh_direct_line_product_location_unique",
+            ),
+            models.CheckConstraint(
+                condition=Q(quantity_physical=F("quantity_accepted") + F("quantity_observed")),
+                name="wh_direct_line_physical_balance",
+            ),
+        ]
+
+
+class DirectReceiptSchoolAllocation(TimeStampedModel):
+    """Referencia del colegio destinatario; no reserva ni mueve unidades."""
+
+    line = models.ForeignKey(
+        DirectGoodsReceiptLine, on_delete=models.PROTECT,
+        related_name="school_allocations",
+    )
+    school = models.ForeignKey(
+        "crm.School", on_delete=models.PROTECT,
+        related_name="direct_warehouse_allocations",
+    )
+    quantity = models.PositiveIntegerField(validators=[MinValueValidator(1)])
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["line", "school"], name="wh_direct_school_line_unique",
+            ),
+        ]
+
+
 class GoodsReceipt(TimeStampedModel):
     class Status(models.TextChoices):
         DRAFT = "draft", "Borrador"
