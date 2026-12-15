@@ -123,6 +123,7 @@ def crear_ingreso_directo(*, actor, provider_id, guide_number, guide_date,
         DirectReceiptSchoolAllocation.objects.bulk_create([
             DirectReceiptSchoolAllocation(
                 line=detail, school_id=item["school_id"], quantity=item["quantity"],
+                unit_cost_reference=item.get("unit_cost_reference"),
             ) for item in row.get("schools", [])
         ])
     return receipt
@@ -162,7 +163,8 @@ def actualizar_ingreso_directo(*, actor, receipt_id, provider_id,
         )
         DirectReceiptSchoolAllocation.objects.bulk_create([
             DirectReceiptSchoolAllocation(line=detail, school_id=item["school_id"],
-                                          quantity=item["quantity"])
+                                          quantity=item["quantity"],
+                                          unit_cost_reference=item.get("unit_cost_reference"))
             for item in row.get("schools", [])
         ])
     return receipt
