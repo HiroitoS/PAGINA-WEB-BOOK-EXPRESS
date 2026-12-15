@@ -114,3 +114,56 @@ class DirectReceivingTests(TestCase):
             "/api/admin/erp/almacen/guias-directas/crear-borrador/",
             self.data(), format="json",
         ).status_code, 403)
+
+    def test_guia_directa_aprobada_ingresa_stock_una_vez_y_respeta_colegios(self):
+        client = self.client_for(self.admin)
+        created = client.post(
+            "/api/admin/erp/almacen/guias-directas/crear-borrador/",
+            self.data("G-CAMPANA-01"), format="json",
+        )
+        self.assertEqual(created.status_code, 201, created.data)
+        receipt_id = created.data["id"]
+        prefix = f"/api/admin/erp/almacen/guias-directas/{receipt_id}/"
+        self.assertEqual(StockEntry.objects.count(), 0)
+        submitted = client.post(prefix + "solicitar-aprobacion/", {}, format="json")
+        self.assertEqual(submitted.status_code, 200, submitted.data)
+        self.assertEqual(StockEntry.objects.count(), 0)
+        validated = client.post(prefix + "validar/", {}, format="json")
+        self.assertEqual(validated.status_code, 200, validated.data)
+        self.assertEqual(validated.data["status"], "validated")
+        self.assertTrue(validated.data["stock_added"])
+        entry = StockEntry.objects.get(direct_line__receipt_id=receipt_id)
+        self.assertIsNone(entry.receipt_line_id)
+        self.assertEqual(entry.quantity_available, 21)
+        self.assertEqual(entry.quantity_quarantined, 1)
+        self.assertEqual(entry.quantity_extra, 1)
+        self.assertEqual(entry.initial_location.location_id, self.location.pk)
+        self.assertEqual(StockEntry.objects.count(), 1)
+        self.assertEqual(
+            sorted(entry.direct_line.school_allocations.values_list("quantity", flat=True)),
+            [8, 12],
+        )
+        again = client.post(prefix + "validar/", {}, format="json")
+        self.assertEqual(again.status_code, 200, again.data)
+        self.assertFalse(again.data["stock_added"])
+        self.assertEqual(StockEntry.objects.count(), 1)
+        inventory = client.get("/api/admin/erp/almacen/inventario/existencias/")
+        self.assertEqual(inventory.status_code, 200, inventory.data)
+        self.assertEqual(inventory.data[0]["available"], 21)
+
+    def test_guia_directa_puede_corregirse_antes_de_su_aprobacion(self):
+        client = self.client_for(self.admin)
+        created = client.post(
+            "/api/admin/erp/almacen/guias-directas/crear-borrador/",
+            self.data("G-EDIT-01"), format="json",
+        )
+        receipt_id = created.data["id"]
+        changed = self.data("G-EDIT-01")
+        changed["lines"][0]["quantity_documented"] = 21
+        saved = client.post(
+            f"/api/admin/erp/almacen/guias-directas/{receipt_id}/actualizar-borrador/",
+            changed, format="json",
+        )
+        self.assertEqual(saved.status_code, 200, saved.data)
+        self.assertEqual(saved.data["lines"][0]["quantity_documented"], 21)
+        self.assertFalse(StockEntry.objects.exists())
