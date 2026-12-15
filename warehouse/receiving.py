@@ -13,7 +13,9 @@ from django.utils import timezone
 from accounts.permissions import usuario_tiene_permiso
 from catalog.models import Provider
 from purchasing.models import PurchaseOrder, PurchaseOrderEvent, PurchaseOrderItem
-from warehouse.models import GoodsReceipt, GoodsReceiptEvent, GoodsReceiptLine, ReceivingIncident
+from warehouse.models import (
+    DirectGoodsReceipt, GoodsReceipt, GoodsReceiptEvent, GoodsReceiptLine, ReceivingIncident,
+)
 
 
 def _autorizar(actor, permiso):
@@ -65,6 +67,15 @@ def _validar_documento_no_duplicado(
             "Ya existe una recepción activa con este documento de la editorial "
             f"(N.º {existente.pk}). Ábrela para continuar o anular el borrador "
             "duplicado; no registres de nuevo el mismo ingreso."
+        )
+    if document_type == GoodsReceipt.DocumentType.GUIDE and DirectGoodsReceipt.objects.filter(
+        provider_id=provider_id,
+    ).exclude(status=DirectGoodsReceipt.Status.CANCELLED).annotate(
+        numero_normalizado=Upper(Trim("guide_number")),
+    ).filter(numero_normalizado=document_number).exists():
+        raise ValidationError(
+            "Esta guía ya está registrada mediante el ingreso directo. "
+            "No vuelvas a registrar físicamente la misma mercadería."
         )
 
 
