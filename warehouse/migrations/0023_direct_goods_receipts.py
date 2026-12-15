@@ -67,6 +67,8 @@ class Migration(migrations.Migration):
                 ("updated_at", models.DateTimeField(auto_now=True, verbose_name="Fecha de actualización")),
                 ("quantity", models.PositiveIntegerField(validators=[
                     django.core.validators.MinValueValidator(1)])),
+                ("unit_cost_reference", models.DecimalField(
+                    max_digits=12, decimal_places=2, null=True, blank=True)),
                 ("line", models.ForeignKey(
                     on_delete=django.db.models.deletion.PROTECT,
                     related_name="school_allocations", to="warehouse.directgoodsreceiptline")),
