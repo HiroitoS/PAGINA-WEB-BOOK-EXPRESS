@@ -7,6 +7,10 @@ from accounts.permissions import usuario_tiene_permiso
 from warehouse.models import DistributionStockReservation, StockEntry, StockMovement
 
 
+
+def cantidad_disponible_por_colegio(asignado, empleado):
+    return max(0, asignado - empleado)
+
 def saldo_entrada(entry):
     """Conformes disponibles de una entrada, incluidas las cortesías descontadas."""
     variacion = StockMovement.objects.filter(source_entry=entry).aggregate(
@@ -68,6 +72,17 @@ def registrar_cortesia(
         ):
             raise ValidationError("La clave de operación ya corresponde a otra salida.")
         return anterior, False
+
+    if entry.direct_line_id:
+        asignacion = entry.direct_line.school_allocations.filter(school_id=school_id).first()
+        empleado = -(StockMovement.objects.filter(
+            source_entry=entry, school_id=school_id,
+            kind=StockMovement.Kind.COURTESY,
+        ).aggregate(total=Sum("quantity_delta"))["total"] or 0)
+        if not asignacion or cantidad_disponible_por_colegio(asignacion.quantity, empleado) < quantity:
+            raise ValidationError(
+                "Esta cortesía supera las unidades vinculadas al colegio en la guía directa."
+            )
 
     # La cortesía sale solo del lugar inicial del lote; nunca de stock ya trasladado.
     # Los movimientos históricos anteriores a la conciliación están en la foto inicial.
