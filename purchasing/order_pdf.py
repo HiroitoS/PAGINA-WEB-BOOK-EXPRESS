@@ -20,8 +20,8 @@ CLARO = colors.HexColor("#F4F5F7")
 NEGRO = colors.HexColor("#292B32")
 BORDE = colors.HexColor("#D8DBE0")
 MARCA_LOGOS = (
-    "logo-book-express-transparente.png",
     "logo-book-express-negro-recortado.png",
+    "logo-book-express-transparente.png",
 )
 
 
@@ -51,7 +51,7 @@ def _logo_oficial():
         if ruta and ruta.is_file():
             try:
                 ancho, alto = ImageReader(str(ruta)).getSize()
-                escala = min(46 * mm / ancho, 20 * mm / alto)
+                escala = min(32 * mm / ancho, 14 * mm / alto)
                 return Image(str(ruta), width=ancho * escala, height=alto * escala)
             except (OSError, ValueError):
                 continue
@@ -109,15 +109,15 @@ def generar_orden_compra_pdf(pedido, *, incluir_costos=True):
     # La versión transparente tiene letras claras: debe imprimirse sobre
     # un recuadro negro, igual que los formatos institucionales del CRM.
     if logo is not None:
-        marca = Table([[logo]], colWidths=[145], hAlign="LEFT")
+        marca = Table([[logo]], colWidths=[112], hAlign="LEFT")
         marca.setStyle(TableStyle([
             ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#0B0B0F")),
             ("ALIGN", (0, 0), (-1, -1), "CENTER"),
             ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-            ("LEFTPADDING", (0, 0), (-1, -1), 5),
-            ("RIGHTPADDING", (0, 0), (-1, -1), 5),
-            ("TOPPADDING", (0, 0), (-1, -1), 4),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+            ("LEFTPADDING", (0, 0), (-1, -1), 3),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 3),
+            ("TOPPADDING", (0, 0), (-1, -1), 3),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
         ]))
     else:
         marca = Paragraph("<b>BOOK EXPRESS</b>", titulo)
@@ -133,13 +133,13 @@ def generar_orden_compra_pdf(pedido, *, incluir_costos=True):
     )
     cabecera = Table(
         [[marca, emisor, identificacion]],
-        colWidths=[145, ancho - 145 - 190, 190],
+        colWidths=[118, ancho - 118 - 185, 185],
         hAlign="LEFT",
     )
     cabecera.setStyle(TableStyle([
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
         ("ALIGN", (2, 0), (2, 0), "RIGHT"),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 11),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
         ("LINEBELOW", (0, 0), (-1, -1), 1.2, ROJO),
     ]))
 
