@@ -7,6 +7,7 @@ from collections import defaultdict
 from uuid import UUID, uuid5
 import re
 
+from django.conf import settings
 from django.core.exceptions import ValidationError as BusinessError
 from django.db import transaction
 from django.db.models import Sum
@@ -175,6 +176,7 @@ def output_dispatch(operation):
             dispatch.received_by.get_full_name().strip()
             or dispatch.received_by.get_username()
         ) if dispatch.received_by_id else None,
+        "simulation_allowed": settings.DEBUG,
         "evidence_kind": dispatch.evidence_kind,
         "external_guide_reference": dispatch.external_guide_reference,
         "exception_justification": dispatch.exception_justification,
@@ -299,6 +301,15 @@ def confirmar_salida(operation_id, actor, *, document_basis, guide_ref="", exemp
                 "El formato no comprueba su existencia ni aceptación ante SUNAT."
             )
         exemption = ""
+    elif document_basis == DistributionDispatch.Evidence.SIMULATION:
+        # Nunca constituye justificación legal: disponible exclusivamente
+        # para el superusuario en una base de desarrollo con DEBUG habilitado.
+        if not settings.DEBUG or not actor.is_superuser:
+            raise BusinessError("La simulación solamente está disponible en desarrollo para superusuarios.")
+        if guide_ref.strip() or exemption.strip():
+            raise BusinessError("Una prueba no debe registrar GRE ficticias ni supuestas excepciones.")
+        guide_ref = ""
+        exemption = ""
     elif document_basis == DistributionDispatch.Evidence.EXCEPTION:
         if not usuario_tiene_permiso(actor, "warehouse.validate_receiving"):
             raise BusinessError(
@@ -366,7 +377,8 @@ def confirmar_salida(operation_id, actor, *, document_basis, guide_ref="", exemp
     operation.save(update_fields=["status", "updated_at"])
     DistributionOperationEvent.objects.create(
         operation=operation, actor=actor, action="dispatched",
-        current={"document_number": dispatch.document_number, "status": operation.status},
+        current={"document_number": dispatch.document_number, "status": operation.status,
+                 "simulated": document_basis == DistributionDispatch.Evidence.SIMULATION},
     )
     return operation, True
 
