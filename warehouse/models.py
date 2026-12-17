@@ -911,6 +911,7 @@ class DistributionDispatch(TimeStampedModel):
     class Evidence(models.TextChoices):
         EXTERNAL_GUIDE = "external_guide", "GRE emitida y verificada externamente"
         EXCEPTION = "exception", "Excepción legal documentada"
+        SIMULATION = "simulation", "Simulación de desarrollo (sin transporte real)"
 
     operation = models.OneToOneField(
         DistributionOperation, on_delete=models.PROTECT, related_name="dispatch",
