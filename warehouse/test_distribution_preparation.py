@@ -1565,3 +1565,50 @@ class DistributionPreparationTests(TestCase):
             DistributionDispatch.objects.get(operation_id=operation_id).status,
             DistributionDispatch.Status.DOCUMENTED,
         )
+
+    def test_simulacion_salida_solo_en_entorno_de_desarrollo(self):
+        from django.test import override_settings
+        from warehouse.transfers import posiciones_lotes
+
+        operation_id = self.plan()
+        client = self.api_client()
+        reserved = client.post(
+            self.endpoint(operation_id, "reservar"), {}, format="json",
+        )
+        self.assertEqual(reserved.status_code, 201, reserved.data)
+        counted = client.post(self.endpoint(operation_id, "confirmar-preparacion"), {
+            "counts": [
+                {"reservation_id": row["id"], "counted": row["quantity"]}
+                for row in reserved.data["reservations"]
+            ],
+        }, format="json")
+        self.assertEqual(counted.status_code, 200, counted.data)
+        doc = client.post(self.endpoint(operation_id, "documento-interno"), {
+            "idempotency_key": str(uuid4()),
+        }, format="json")
+        self.assertEqual(doc.status_code, 201, doc.data)
+        payload = {
+            "evidence_kind": "simulation",
+            "physical_dispatch_confirmed": True,
+        }
+        before = posiciones_lotes(self.entries)
+        with override_settings(DEBUG=False):
+            refused = client.post(
+                self.endpoint(operation_id, "confirmar-salida"), payload, format="json",
+            )
+        self.assertEqual(refused.status_code, 400, refused.data)
+        self.assertEqual(posiciones_lotes(self.entries), before)
+
+        with override_settings(DEBUG=True):
+            simulated = client.post(
+                self.endpoint(operation_id, "confirmar-salida"), payload, format="json",
+            )
+        self.assertEqual(simulated.status_code, 201, simulated.data)
+        self.assertEqual(simulated.data["status"], "in_transit")
+        self.assertEqual(simulated.data["evidence_kind"], "simulation")
+        self.assertEqual(simulated.data["external_guide_reference"], "")
+        again = client.post(
+            self.endpoint(operation_id, "confirmar-salida"), payload, format="json",
+        )
+        self.assertEqual(again.status_code, 200, again.data)
+        self.assertEqual(again.data["id"], simulated.data["id"])
