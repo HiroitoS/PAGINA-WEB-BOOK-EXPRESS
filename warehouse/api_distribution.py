@@ -501,14 +501,16 @@ class DistributionOperationViewSet(viewsets.ViewSet):
         locations = list(WarehouseLocation.objects.filter(is_active=True).select_related(
             "fair_event",
         ).order_by("name"))
-        active_fair_ids = [
+        guarded_location_ids = [
             loc.pk for loc in locations
-            if loc.kind == WarehouseLocation.Kind.FAIR
-            and getattr(loc, "fair_event", None) is not None
+            if loc.kind == WarehouseLocation.Kind.CONSIGNMENT or (
+                loc.kind == WarehouseLocation.Kind.FAIR
+                and getattr(loc, "fair_event", None) is not None
+            )
         ]
-        assigned_school_ids = {loc_id: set() for loc_id in active_fair_ids}
+        assigned_school_ids = {loc_id: set() for loc_id in guarded_location_ids}
         for location_id, school_id in DistributionOperation.objects.filter(
-            destination_id__in=active_fair_ids,
+            destination_id__in=guarded_location_ids,
         ).exclude(status=DistributionOperation.Status.CANCELLED).values_list(
             "destination_id", "school_id",
         ).distinct():
@@ -517,6 +519,7 @@ class DistributionOperationViewSet(viewsets.ViewSet):
             "adoptions": [
                 {
                     "id": record.pk,
+                    "school_id": record.school_id,
                     "school": record.school_name_snapshot,
                     "campaign": record.campaign_name_snapshot,
                     "campaign_year": record.campaign.year,
