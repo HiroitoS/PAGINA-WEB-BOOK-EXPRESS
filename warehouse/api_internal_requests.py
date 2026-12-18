@@ -1,6 +1,7 @@
 """Solicitudes internas de mercadería: autorización sin reservas ni salida de stock."""
 import hashlib
 import json
+from uuid import NAMESPACE_URL, uuid5
 from django.core.paginator import EmptyPage, Paginator
 from django.db import transaction
 from django.db.models import Q
@@ -12,8 +13,12 @@ from rest_framework.response import Response
 
 from accounts.permissions import usuario_tiene_permiso
 from catalog.models import Product
+from crm.models import School
+from django.core.exceptions import ValidationError as DjangoValidationError
+from warehouse.destination_policy import validar_destino_logistico
 from warehouse.models import (
     InternalStockRequest, InternalStockRequestEvent, InternalStockRequestItem,
+    DistributionOperation, DistributionOperationLine, DistributionOperationEvent,
     WarehouseLocation,
 )
 
@@ -32,6 +37,10 @@ class RequestInput(serializers.Serializer):
     )
     destination_id = serializers.PrimaryKeyRelatedField(
         source="destination", queryset=WarehouseLocation.objects.filter(is_active=True),
+    )
+    school_id = serializers.PrimaryKeyRelatedField(
+        source="school", queryset=School.objects.all(),
+        required=False, allow_null=True,
     )
     responsible_name = serializers.CharField(max_length=180, trim_whitespace=True)
     operation_name = serializers.CharField(
@@ -96,6 +105,9 @@ class RequestOutput(serializers.ModelSerializer):
     events = RequestEventOutput(many=True, read_only=True)
     source_name = serializers.CharField(source="source.name", read_only=True)
     destination_name = serializers.CharField(source="destination.name", read_only=True)
+    school_id = serializers.IntegerField(read_only=True)
+    school_name = serializers.SerializerMethodField()
+    distribution_operation_id = serializers.SerializerMethodField()
     created_by_name = serializers.SerializerMethodField()
     approved_by_name = serializers.SerializerMethodField()
     reference = serializers.UUIDField(read_only=True)
@@ -104,10 +116,18 @@ class RequestOutput(serializers.ModelSerializer):
         model = InternalStockRequest
         fields = (
             "id", "reference", "idempotency_key", "source", "source_name", "destination",
-            "destination_name", "operation_name", "responsible_name",
+            "destination_name", "school_id", "school_name",
+            "distribution_operation_id", "operation_name", "responsible_name",
             "needed_on", "notes", "status", "created_at", "updated_at",
             "approved_at", "created_by", "approved_by", "created_by_name", "approved_by_name", "items", "events",
         )
+
+    def get_school_name(self, obj):
+        return obj.school.name if obj.school_id else ""
+
+    def get_distribution_operation_id(self, obj):
+        operation = getattr(obj, "distribution_operation", None)
+        return operation.pk if operation is not None else None
 
     def get_created_by_name(self, obj):
         return obj.created_by.get_full_name().strip() or obj.created_by.get_username()
@@ -167,6 +187,15 @@ class InternalRequestViewSet(viewsets.ViewSet):
             for item in WarehouseLocation.objects.filter(is_active=True).order_by("name", "pk")
         ])
 
+    @action(detail=False, methods=["get"], url_path="colegios")
+    def schools(self, request):
+        self._require(request.user, "view_internal_stock_requests")
+        query = request.query_params.get("q", "").strip()
+        if len(query) < 2 or len(query) > 100:
+            raise ValidationError({"q": "Escribe entre 2 y 100 caracteres para buscar colegios."})
+        qs = School.objects.filter(name__icontains=query).order_by("name", "pk")[:25]
+        return Response([{"id": school.pk, "name": school.name} for school in qs])
+
     @action(detail=False, methods=["get"], url_path="productos")
     def products(self, request):
         self._require(request.user, "view_internal_stock_requests")
@@ -197,6 +226,7 @@ class InternalRequestViewSet(viewsets.ViewSet):
         canonical = json.dumps({
             "source_id": values["source"].pk,
             "destination_id": values["destination"].pk,
+            "school_id": values["school"].pk if values.get("school") else None,
             "operation_name": values.get("operation_name", ""),
             "responsible_name": values["responsible_name"],
             "needed_on": values.get("needed_on").isoformat() if values.get("needed_on") else "",
@@ -277,6 +307,104 @@ class InternalRequestViewSet(viewsets.ViewSet):
                 to_status=record.status, note=note,
             )
         return Response(RequestOutput(self._get(record.pk)).data)
+
+    @action(detail=True, methods=["post"], url_path="crear-entrega")
+    def create_distribution(self, request, pk=None):
+        """Convierte una solicitud aprobada en una entrega logística sin CRM."""
+        self._require(request.user, "manage_distribution_operations")
+        from django.shortcuts import get_object_or_404
+
+        with transaction.atomic():
+            source_request = get_object_or_404(
+                InternalStockRequest.objects.select_for_update().select_related(
+                    "source", "destination", "school",
+                ), pk=pk,
+            )
+            if source_request.status != InternalStockRequest.Status.APPROVED:
+                raise ValidationError({"detail": "Primero aprueba la solicitud interna."})
+            existing = DistributionOperation.objects.filter(
+                internal_request=source_request,
+            ).first()
+            if existing:
+                return Response({
+                    "operation_id": existing.pk, "status": existing.status,
+                    "created": False,
+                })
+            mode_for_kind = {
+                WarehouseLocation.Kind.FAIR: DistributionOperation.Mode.FAIR,
+                WarehouseLocation.Kind.CONSIGNMENT: DistributionOperation.Mode.CONSIGNMENT,
+                WarehouseLocation.Kind.STORE: DistributionOperation.Mode.POINT_OF_SALE,
+            }
+            mode = mode_for_kind.get(source_request.destination.kind)
+            if not mode:
+                raise ValidationError({
+                    "destination_id": "Para esta entrega el destino debe ser Feria, Consignación o Punto de venta.",
+                })
+            if mode in (DistributionOperation.Mode.FAIR,
+                        DistributionOperation.Mode.CONSIGNMENT) and not source_request.school_id:
+                raise ValidationError({
+                    "school_id": "Selecciona un colegio antes de preparar mercadería para feria o consignación.",
+                })
+            if mode == DistributionOperation.Mode.FAIR and not hasattr(
+                source_request.destination, "fair_event",
+            ):
+                raise ValidationError({
+                    "destination_id": "Selecciona una feria específica, no una ubicación genérica.",
+                })
+            if not source_request.source.is_active or not source_request.destination.is_active:
+                raise ValidationError({"detail": "El almacén de origen y destino deben estar activos."})
+            try:
+                validar_destino_logistico(
+                    destination=source_request.destination,
+                    mode=mode,
+                    school_id=source_request.school_id,
+                )
+            except DjangoValidationError as exc:
+                raise ValidationError({"destination_id": exc.messages}) from exc
+
+            items = list(source_request.items.select_related("product").order_by("pk"))
+            if not items:
+                raise ValidationError({"detail": "La solicitud no contiene productos."})
+            record = DistributionOperation.objects.create(
+                idempotency_key=uuid5(NAMESPACE_URL, f"warehouse-internal-request:{source_request.reference}"),
+                internal_request=source_request,
+                adoption=None,
+                school=source_request.school,
+                mode=mode, original_mode="",
+                source=source_request.source, destination=source_request.destination,
+                operation_name=source_request.operation_name or (
+                    f"Reposición · {source_request.destination.name}"
+                )[:180],
+                responsible_name=source_request.responsible_name,
+                scheduled_on=source_request.needed_on,
+                notes=source_request.notes,
+                created_by=request.user,
+            )
+            DistributionOperationLine.objects.bulk_create([
+                DistributionOperationLine(
+                    operation=record, product=item.product,
+                    product_name_snapshot=item.product_name_snapshot,
+                    quantity_planned=item.quantity_requested,
+                ) for item in items
+            ])
+            DistributionOperationEvent.objects.create(
+                operation=record, actor=request.user, action="created",
+                current={"internal_request_id": source_request.pk,
+                         "status": record.status,
+                         "source_id": record.source_id,
+                         "destination_id": record.destination_id},
+            )
+            InternalStockRequestEvent.objects.create(
+                request=source_request, actor=request.user,
+                action="delivery_created",
+                from_status=source_request.status,
+                to_status=source_request.status,
+                note=f"Preparación logística N.º {record.pk} vinculada.",
+            )
+        return Response({
+            "operation_id": record.pk, "status": record.status,
+            "created": True,
+        }, status=status.HTTP_201_CREATED)
 
     @action(detail=True, methods=["post"], url_path="aprobar")
     def approve(self, request, pk=None):
