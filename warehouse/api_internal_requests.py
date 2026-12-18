@@ -77,6 +77,21 @@ class RequestInput(serializers.Serializer):
             raise serializers.ValidationError({
                 "responsible_name": "Indica quién recibirá o gestionará el pedido.",
             })
+        if attrs.get("school") and attrs["destination"].kind in (
+            WarehouseLocation.Kind.FAIR, WarehouseLocation.Kind.CONSIGNMENT,
+        ):
+            try:
+                validar_destino_logistico(
+                    destination=attrs["destination"],
+                    mode=(
+                        DistributionOperation.Mode.FAIR
+                        if attrs["destination"].kind == WarehouseLocation.Kind.FAIR
+                        else DistributionOperation.Mode.CONSIGNMENT
+                    ),
+                    school_id=attrs["school"].pk,
+                )
+            except DjangoValidationError as exc:
+                raise serializers.ValidationError({"destination_id": exc.messages}) from exc
         return attrs
 
 
@@ -182,9 +197,34 @@ class InternalRequestViewSet(viewsets.ViewSet):
     @action(detail=False, methods=["get"], url_path="ubicaciones")
     def locations(self, request):
         self._require(request.user, "view_internal_stock_requests")
+        locations = list(
+            WarehouseLocation.objects.filter(is_active=True)
+            .select_related("fair_event").order_by("name", "pk")
+        )
+        restricted = [
+            loc.pk for loc in locations
+            if loc.kind in (
+                WarehouseLocation.Kind.FAIR, WarehouseLocation.Kind.CONSIGNMENT,
+            )
+        ]
+        school_by_location = {loc_id: set() for loc_id in restricted}
+        for location_id, school_id in DistributionOperation.objects.filter(
+            destination_id__in=restricted,
+        ).exclude(status=DistributionOperation.Status.CANCELLED).exclude(
+            school_id__isnull=True,
+        ).values_list("destination_id", "school_id").distinct():
+            school_by_location[location_id].add(school_id)
         return Response([
-            {"id": item.pk, "name": item.name, "kind": item.kind}
-            for item in WarehouseLocation.objects.filter(is_active=True).order_by("name", "pk")
+            {
+                "id": item.pk, "name": item.name, "kind": item.kind,
+                "fair_event_id": (
+                    item.fair_event.pk if getattr(item, "fair_event", None) else None
+                ),
+                "assigned_school_ids": sorted(school_by_location.get(item.pk, [])),
+            }
+            for item in locations
+            if item.kind != WarehouseLocation.Kind.FAIR
+            or getattr(item, "fair_event", None) is not None
         ])
 
     @action(detail=False, methods=["get"], url_path="colegios")
