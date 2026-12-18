@@ -20,19 +20,15 @@ def validar_destino_logistico(*, destination, mode, school_id, operation_id=None
     expected = EXPECTED_LOCATION_KINDS.get(mode)
     if expected is None:
         raise ValidationError("Selecciona una modalidad de entrega válida.")
-    if destination.kind != expected:
-        raise ValidationError(
-            "El destino no corresponde a la modalidad elegida. "
-            "Feria requiere una feria, consignación su depósito por colegio "
-            "y punto de venta una tienda."
-        )
-    if mode == DistributionOperation.Mode.FAIR:
-        # La selección de eventos concretos se solicita en el frontend.
-        # No bloqueamos la corrección de operaciones antiguas con feria genérica.
+    # Las modalidades comerciales y la custodia física pueden diferir:
+    # p. ej., una adopción de punto de venta atendida mediante feria.
+    # El frontend sugiere el tipo habitual, pero el backend no bloquea
+    # una excepción operativa por el nombre de la modalidad.
+    if destination.kind == WarehouseLocation.Kind.FAIR:
         validar_feria_por_colegio(
             destination, school_id, operation_id=operation_id,
         )
-    if mode == DistributionOperation.Mode.CONSIGNMENT:
+    if destination.kind == WarehouseLocation.Kind.CONSIGNMENT:
         # Nunca mezclar saldos consignados a colegios distintos en un depósito.
         others = DistributionOperation.objects.filter(
             destination_id=destination.pk,
