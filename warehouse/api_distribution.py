@@ -364,10 +364,12 @@ def _output(obj):
         "id": obj.pk,
         "reference": str(obj.reference),
         "adoption_id": obj.adoption_id,
+        "internal_request_id": obj.internal_request_id,
+        "origin_type": "internal_request" if obj.internal_request_id else "adoption",
         "school_id": obj.school_id,
-        "school": obj.school.name,
-        "campaign": obj.adoption.campaign_name_snapshot,
-        "campaign_year": obj.adoption.campaign.year,
+        "school": obj.school.name if obj.school_id else "Punto de venta / movimiento interno",
+        "campaign": obj.adoption.campaign_name_snapshot if obj.adoption_id else "",
+        "campaign_year": obj.adoption.campaign.year if obj.adoption_id else None,
         "original_mode": obj.original_mode,
         "mode": obj.mode,
         "source_id": obj.source_id,
@@ -680,8 +682,13 @@ class DistributionOperationViewSet(viewsets.ViewSet):
         with transaction.atomic():
             # El orden de bloqueo debe coincidir con crear/anular.
             adoption_id = get_object_or_404(
-                DistributionOperation.objects.only("adoption_id"), pk=pk,
+                DistributionOperation.objects.only("adoption_id", "internal_request_id"), pk=pk,
             ).adoption_id
+            if adoption_id is None:
+                raise ValidationError({
+                    "detail": "Esta entrega procede de una solicitud interna aprobada. "
+                              "Para cambiarla, anula la entrega por preparar y registra otra solicitud."
+                })
             adoption = Adoption.objects.select_for_update().get(pk=adoption_id)
             record = get_object_or_404(
                 DistributionOperation.objects.select_for_update(), pk=pk,
@@ -1126,10 +1133,16 @@ class DistributionOperationViewSet(viewsets.ViewSet):
                 "reason": "Indica el motivo de la anulación (mínimo ocho caracteres).",
             })
         with transaction.atomic():
-            adoption_id = get_object_or_404(
-                DistributionOperation.objects.only("adoption_id"), pk=pk,
-            ).adoption_id
-            Adoption.objects.select_for_update().get(pk=adoption_id)
+            origin = get_object_or_404(
+                DistributionOperation.objects.only("adoption_id", "internal_request_id"), pk=pk,
+            )
+            if origin.adoption_id:
+                Adoption.objects.select_for_update().get(pk=origin.adoption_id)
+            else:
+                from warehouse.models import InternalStockRequest
+                InternalStockRequest.objects.select_for_update().get(
+                    pk=origin.internal_request_id,
+                )
             record = get_object_or_404(
                 DistributionOperation.objects.select_for_update(), pk=pk,
             )
