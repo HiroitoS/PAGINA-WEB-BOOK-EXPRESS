@@ -1702,3 +1702,97 @@ class DistributionPreparationTests(TestCase):
         )
         self.assertEqual(repeated.status_code, 200, repeated.data)
         self.assertEqual(repeated.data["id"], departure.data["id"])
+
+    def test_approved_internal_request_uses_existing_prepare_and_dispatch_flow(self):
+        from warehouse.transfers import posiciones_lotes
+
+        client = self.api_client()
+        products = list(self.adopcion.items.order_by("pk"))
+        base = "/api/admin/erp/almacen/solicitudes-internas/"
+        request_payload = {
+            "idempotency_key": str(uuid4()),
+            "source_id": self.main.pk,
+            "destination_id": self.fair.pk,
+            "school_id": self.adopcion.school_id,
+            "operation_name": "Feria colegio sin adopción como origen logístico",
+            "responsible_name": "Responsable del colegio",
+            "items": [
+                {"product_id": line.product_id, "quantity": 1}
+                for line in products
+            ],
+        }
+        request_record = client.post(base, request_payload, format="json")
+        self.assertEqual(request_record.status_code, 201, request_record.data)
+        req_id = request_record.data["id"]
+        self.assertIsNone(request_record.data["distribution_operation_id"])
+        not_yet = client.post(f"{base}{req_id}/crear-entrega/", {}, format="json")
+        self.assertEqual(not_yet.status_code, 400, not_yet.data)
+        approved = client.post(f"{base}{req_id}/aprobar/", {}, format="json")
+        self.assertEqual(approved.status_code, 200, approved.data)
+        before = posiciones_lotes(self.entries)
+
+        created = client.post(f"{base}{req_id}/crear-entrega/", {}, format="json")
+        self.assertEqual(created.status_code, 201, created.data)
+        operation_id = created.data["operation_id"]
+        from warehouse.models import DistributionOperation
+        op = DistributionOperation.objects.get(pk=operation_id)
+        self.assertIsNone(op.adoption_id)
+        self.assertEqual(op.internal_request_id, req_id)
+        self.assertEqual(op.school_id, self.adopcion.school_id)
+        repeated = client.post(f"{base}{req_id}/crear-entrega/", {}, format="json")
+        self.assertEqual(repeated.status_code, 200, repeated.data)
+        self.assertEqual(repeated.data["operation_id"], operation_id)
+        self.assertEqual(
+            client.get(f"{base}{req_id}/").data["distribution_operation_id"],
+            operation_id,
+        )
+
+        details = client.get(
+            "/api/admin/erp/almacen/operaciones-distribucion/"
+            f"{operation_id}/",
+        )
+        self.assertEqual(details.status_code, 200, details.data)
+        self.assertEqual(details.data["origin_type"], "internal_request")
+        self.assertEqual(details.data["items"][0]["quantity_planned"], 1)
+        reserved = client.post(
+            self.endpoint(operation_id, "reservar"), {}, format="json",
+        )
+        self.assertEqual(reserved.status_code, 201, reserved.data)
+        self.assertEqual(posiciones_lotes(self.entries), before)
+        counted = client.post(
+            self.endpoint(operation_id, "confirmar-preparacion"), {
+                "counts": [{
+                    "reservation_id": item["id"], "counted": item["quantity"]
+                } for item in reserved.data["reservations"]],
+            }, format="json",
+        )
+        self.assertEqual(counted.status_code, 200, counted.data)
+        document = client.post(self.endpoint(operation_id, "documento-interno"), {
+            "idempotency_key": str(uuid4()),
+        }, format="json")
+        self.assertEqual(document.status_code, 201, document.data)
+        departure = client.post(self.endpoint(operation_id, "confirmar-salida"), {
+            "evidence_kind": "internal_control",
+            "physical_dispatch_confirmed": True,
+        }, format="json")
+        self.assertEqual(departure.status_code, 201, departure.data)
+        self.assertEqual(departure.data["status"], "in_transit")
+        self.assertTrue(departure.data["documentation_followup_required"])
+
+        arrival = client.post(self.endpoint(operation_id, "confirmar-llegada"), {
+            "receiver_name": "Coordinador Pruebas",
+            "arrival_confirmed": True,
+            "counts": [
+                {"line_id": line["id"], "counted": line["quantity"]}
+                for line in departure.data["lines"]
+            ],
+        }, format="json")
+        self.assertEqual(arrival.status_code, 200, arrival.data)
+        self.assertEqual(arrival.data["status"], "received")
+        after = posiciones_lotes(self.entries)
+        self.assertEqual(sum(after.get((entry.pk, self.fair.pk), 0)
+                             for entry in self.entries), len(products))
+        self.assertEqual(sum(after.get((entry.pk, self.main.pk), 0)
+                             for entry in self.entries),
+                         sum(before.get((entry.pk, self.main.pk), 0)
+                             for entry in self.entries) - len(products))
