@@ -263,10 +263,9 @@ class InternalRequestViewSet(viewsets.ViewSet):
         values = dict(serializer.validated_data)
         items = values.pop("items")
         request_key = values.pop("idempotency_key")
-        canonical = json.dumps({
+        canonical_data = {
             "source_id": values["source"].pk,
             "destination_id": values["destination"].pk,
-            "school_id": values["school"].pk if values.get("school") else None,
             "operation_name": values.get("operation_name", ""),
             "responsible_name": values["responsible_name"],
             "needed_on": values.get("needed_on").isoformat() if values.get("needed_on") else "",
@@ -274,7 +273,12 @@ class InternalRequestViewSet(viewsets.ViewSet):
             "items": sorted(
                 [(row["product"].pk, row["quantity"]) for row in items],
             ),
-        }, sort_keys=True, ensure_ascii=False)
+        }
+        # Compatibilidad con claves de idempotencia anteriores a la vinculación
+        # opcional del colegio: el JSON antiguo no incluía "school_id".
+        if values.get("school"):
+            canonical_data["school_id"] = values["school"].pk
+        canonical = json.dumps(canonical_data, sort_keys=True, ensure_ascii=False)
         fingerprint = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
         with transaction.atomic():
             record, created = InternalStockRequest.objects.get_or_create(
