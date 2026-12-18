@@ -200,3 +200,69 @@ class InternalRequestTests(TestCase):
         self.assertEqual(self.client_as(self.admin).delete(f"{url}{pk}/").status_code, 405)
         self.assertEqual(InternalStockRequestItem.objects.filter(request_id=pk).count(), 2)
         self.assertEqual(InternalStockRequestEvent.objects.filter(request_id=pk).count(), 1)
+
+    def test_aprobada_puede_crear_entrega_a_tienda_sin_adopcion_y_es_idempotente(self):
+        from warehouse.models import DistributionOperation
+        base = "/api/admin/erp/almacen/solicitudes-internas/"
+        request = self.client_as(self.worker).post(
+            base, self.payload(), format="json",
+        )
+        self.assertEqual(request.status_code, 201, request.data)
+        pk = request.data["id"]
+        no_permission = self.client_as(self.worker).post(
+            f"{base}{pk}/crear-entrega/", {}, format="json",
+        )
+        self.assertEqual(no_permission.status_code, 403)
+        pending = self.client_as(self.admin).post(
+            f"{base}{pk}/crear-entrega/", {}, format="json",
+        )
+        self.assertEqual(pending.status_code, 400, pending.data)
+        approved = self.client_as(self.reviewer).post(
+            f"{base}{pk}/aprobar/", {}, format="json",
+        )
+        self.assertEqual(approved.status_code, 200, approved.data)
+        created = self.client_as(self.admin).post(
+            f"{base}{pk}/crear-entrega/", {}, format="json",
+        )
+        self.assertEqual(created.status_code, 201, created.data)
+        op = DistributionOperation.objects.get(pk=created.data["operation_id"])
+        self.assertIsNone(op.adoption_id)
+        self.assertIsNone(op.school_id)
+        self.assertEqual(op.internal_request_id, pk)
+        self.assertEqual(op.mode, "point_of_sale")
+        self.assertEqual(op.items.count(), 2)
+        self.assertEqual(
+            self.client_as(self.admin).get(
+                f"/api/admin/erp/almacen/operaciones-distribucion/{op.pk}/",
+            ).data["origin_type"],
+            "internal_request",
+        )
+        again = self.client_as(self.admin).post(
+            f"{base}{pk}/crear-entrega/", {}, format="json",
+        )
+        self.assertEqual(again.status_code, 200, again.data)
+        self.assertEqual(DistributionOperation.objects.filter(
+            internal_request_id=pk,
+        ).count(), 1)
+        self.assertEqual(StockTransfer.objects.count(), 0)
+
+    def test_feria_sin_colegio_no_puede_convertirse_en_entrega(self):
+        base = "/api/admin/erp/almacen/solicitudes-internas/"
+        created = self.client_as(self.admin).post(
+            base, self.payload(
+                destination_id=self.fair.pk,
+                operation_name="Feria de ensayo histórica sin colegio",
+            ), format="json",
+        )
+        self.assertEqual(created.status_code, 201, created.data)
+        pk = created.data["id"]
+        approved = self.client_as(self.admin).post(
+            f"{base}{pk}/aprobar/", {}, format="json",
+        )
+        self.assertEqual(approved.status_code, 200, approved.data)
+        attempted = self.client_as(self.admin).post(
+            f"{base}{pk}/crear-entrega/", {}, format="json",
+        )
+        self.assertEqual(attempted.status_code, 400, attempted.data)
+        self.assertIn("school_id", attempted.data)
+        self.assertEqual(StockTransfer.objects.count(), 0)
