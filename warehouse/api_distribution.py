@@ -704,7 +704,8 @@ class DistributionOperationViewSet(viewsets.ViewSet):
                     "destination_id": "El origen y destino deben ser diferentes.",
                 })
             try:
-                if "destination" in values or "mode" in values:
+                if (record.destination_id != previous["destination_id"]
+                        or record.mode != previous["mode"]):
                     destination = WarehouseLocation.objects.select_for_update().get(
                         pk=record.destination_id,
                     )
