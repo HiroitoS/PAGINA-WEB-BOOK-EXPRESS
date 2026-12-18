@@ -1663,3 +1663,48 @@ class DistributionPreparationTests(TestCase):
         allowed = self.api_client().post(url, payload, format="json")
         self.assertEqual(allowed.status_code, 201, allowed.data)
         self.assertEqual(allowed.data["destination_id"], store.pk)
+
+    def test_internal_warehouse_dispatch_does_not_claim_sunat_compliance(self):
+        from django.test import override_settings
+
+        operation_id = self.plan()
+        client = self.api_client()
+        reserve = client.post(self.endpoint(operation_id, "reservar"), {}, format="json")
+        self.assertEqual(reserve.status_code, 201, reserve.data)
+        prepared = client.post(
+            self.endpoint(operation_id, "confirmar-preparacion"), {
+                "counts": [
+                    {"reservation_id": row["id"], "counted": row["quantity"]}
+                    for row in reserve.data["reservations"]
+                ],
+            }, format="json",
+        )
+        self.assertEqual(prepared.status_code, 200, prepared.data)
+        document = client.post(
+            self.endpoint(operation_id, "documento-interno"),
+            {"idempotency_key": str(uuid4())}, format="json",
+        )
+        self.assertEqual(document.status_code, 201, document.data)
+        payload = {
+            "evidence_kind": "internal_control",
+            "external_guide_reference": "",
+            "exception_justification": "",
+            "physical_dispatch_confirmed": True,
+        }
+        # El registro físico/logístico no depende de emitir una GRE dentro del ERP.
+        # No implica que se haya cumplido la documentación exigible al transportar.
+        with override_settings(DEBUG=False):
+            departure = client.post(
+                self.endpoint(operation_id, "confirmar-salida"),
+                payload, format="json",
+            )
+        self.assertEqual(departure.status_code, 201, departure.data)
+        self.assertEqual(departure.data["status"], "in_transit")
+        self.assertEqual(departure.data["evidence_kind"], "internal_control")
+        self.assertTrue(departure.data["documentation_followup_required"])
+        self.assertEqual(departure.data["external_guide_reference"], "")
+        repeated = client.post(
+            self.endpoint(operation_id, "confirmar-salida"), payload, format="json",
+        )
+        self.assertEqual(repeated.status_code, 200, repeated.data)
+        self.assertEqual(repeated.data["id"], departure.data["id"])
