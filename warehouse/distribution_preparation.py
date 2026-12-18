@@ -30,11 +30,22 @@ def _entries(operation, *, lock=False):
         dispatch__status=DistributionDispatch.Status.RECEIVED,
         dispatch__operation__destination_id=operation.source_id,
     ).values("reservation__stock_entry_id")
-    qs = StockEntry.objects.filter(
-        Q(receipt_line__order_item__order__school_id=operation.school_id)
-        | Q(direct_line__school_allocations__school_id=operation.school_id),
-        product_id__in=product_ids,
-    ).filter(
+    qs = StockEntry.objects.filter(product_id__in=product_ids)
+    if operation.internal_request_id:
+        if operation.school_id and operation.destination.kind in ("fair", "consignment"):
+            # La feria/consignación conserva la asignación original por colegio.
+            # Las guías directas sin asignación aún pueden destinarse al colegio.
+            qs = qs.filter(
+                Q(receipt_line__order_item__order__school_id=operation.school_id)
+                | Q(direct_line__school_allocations__school_id=operation.school_id)
+                | Q(direct_line__isnull=False, direct_line__school_allocations__isnull=True)
+            )
+    else:
+        qs = qs.filter(
+            Q(receipt_line__order_item__order__school_id=operation.school_id)
+            | Q(direct_line__school_allocations__school_id=operation.school_id)
+        )
+    qs = qs.filter(
         Q(initial_location__location_id=operation.source_id)
         | Q(pk__in=traveled)
         | Q(pk__in=delivered)
@@ -142,7 +153,10 @@ def reservar_operacion(operation_id, actor, lots=None):
         return operation, False
     if operation.status != DistributionOperation.Status.PLANNED:
         raise DjangoValidationError("Solo puedes reservar una entrega por preparar.")
-    if not operation.adoption.is_current:
+    if operation.internal_request_id:
+        if operation.internal_request.status != "approved":
+            raise DjangoValidationError("La solicitud interna debe permanecer aprobada.")
+    elif not operation.adoption or not operation.adoption.is_current:
         raise DjangoValidationError("Revisa la adopción vigente antes de reservar.")
     if not operation.source.is_active or not operation.destination.is_active:
         raise DjangoValidationError("El origen y destino deben estar activos.")
@@ -253,8 +267,13 @@ def dividir_entrega_por_disponibilidad(operation_id, actor, idempotency_key):
     from warehouse.distribution_allocation import allocation_summary
 
     source_record = get_object_or_404(
-        DistributionOperation.objects.only("adoption_id"), pk=operation_id,
+        DistributionOperation.objects.only("adoption_id", "internal_request_id"), pk=operation_id,
     )
+    if source_record.internal_request_id:
+        raise DjangoValidationError(
+            "La solicitud interna se prepara por las cantidades aprobadas. "
+            "Para una entrega parcial crea otra solicitud independiente."
+        )
     adoption = Adoption.objects.select_for_update().get(pk=source_record.adoption_id)
     operation = get_object_or_404(
         DistributionOperation.objects.select_for_update(), pk=operation_id,
