@@ -316,7 +316,7 @@ class InternalRequestViewSet(viewsets.ViewSet):
 
         with transaction.atomic():
             source_request = get_object_or_404(
-                InternalStockRequest.objects.select_for_update().select_related(
+                InternalStockRequest.objects.select_for_update(of=("self",)).select_related(
                     "source", "destination", "school",
                 ), pk=pk,
             )
