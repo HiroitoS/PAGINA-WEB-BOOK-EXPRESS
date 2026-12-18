@@ -147,7 +147,7 @@ class InternalRequestViewSet(viewsets.ViewSet):
 
     def _queryset(self):
         return InternalStockRequest.objects.select_related(
-            "source", "destination", "created_by", "approved_by",
+            "source", "destination", "school", "created_by", "approved_by",
         ).prefetch_related("items", "events__actor")
 
     def _get(self, pk):
