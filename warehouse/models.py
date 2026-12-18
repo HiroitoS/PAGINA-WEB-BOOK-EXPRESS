@@ -912,6 +912,7 @@ class DistributionDispatch(TimeStampedModel):
         EXTERNAL_GUIDE = "external_guide", "GRE emitida y verificada externamente"
         EXCEPTION = "exception", "Excepción legal documentada"
         SIMULATION = "simulation", "Simulación de desarrollo (sin transporte real)"
+        INTERNAL_CONTROL = "internal_control", "Control interno (documentación externa pendiente)"
 
     operation = models.OneToOneField(
         DistributionOperation, on_delete=models.PROTECT, related_name="dispatch",
