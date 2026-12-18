@@ -610,6 +610,10 @@ class InternalStockRequest(TimeStampedModel):
         related_name="stock_requests_destination",
     )
     operation_name = models.CharField(max_length=180, blank=True)
+    school = models.ForeignKey(
+        "crm.School", on_delete=models.PROTECT, null=True, blank=True,
+        related_name="warehouse_internal_requests",
+    )
     responsible_name = models.CharField(max_length=180)
     needed_on = models.DateField(null=True, blank=True)
     notes = models.CharField(max_length=500, blank=True)
@@ -717,11 +721,15 @@ class DistributionOperation(TimeStampedModel):
     reference = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     idempotency_key = models.UUIDField(unique=True)
     adoption = models.ForeignKey(
-        "crm.Adoption", on_delete=models.PROTECT,
+        "crm.Adoption", on_delete=models.PROTECT, null=True, blank=True,
         related_name="warehouse_distribution_operations",
     )
+    internal_request = models.OneToOneField(
+        InternalStockRequest, on_delete=models.PROTECT, null=True, blank=True,
+        related_name="distribution_operation",
+    )
     school = models.ForeignKey(
-        "crm.School", on_delete=models.PROTECT,
+        "crm.School", on_delete=models.PROTECT, null=True, blank=True,
         related_name="warehouse_distribution_operations",
     )
     source = models.ForeignKey(
@@ -755,6 +763,13 @@ class DistributionOperation(TimeStampedModel):
             models.CheckConstraint(
                 condition=~Q(source=F("destination")),
                 name="wh_distribution_locations_differ",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(adoption__isnull=False, internal_request__isnull=True)
+                    | Q(adoption__isnull=True, internal_request__isnull=False)
+                ),
+                name="wh_distribution_exactly_one_origin",
             ),
         ]
 
