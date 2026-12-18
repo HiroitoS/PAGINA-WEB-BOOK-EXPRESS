@@ -177,6 +177,9 @@ def output_dispatch(operation):
             or dispatch.received_by.get_username()
         ) if dispatch.received_by_id else None,
         "simulation_allowed": settings.DEBUG,
+        "documentation_followup_required": (
+            dispatch.evidence_kind == DistributionDispatch.Evidence.INTERNAL_CONTROL
+        ),
         "evidence_kind": dispatch.evidence_kind,
         "external_guide_reference": dispatch.external_guide_reference,
         "exception_justification": dispatch.exception_justification,
@@ -301,6 +304,16 @@ def confirmar_salida(operation_id, actor, *, document_basis, guide_ref="", exemp
                 "El formato no comprueba su existencia ni aceptación ante SUNAT."
             )
         exemption = ""
+    elif document_basis == DistributionDispatch.Evidence.INTERNAL_CONTROL:
+        # Registro físico de custodia sin emitir ni declarar la existencia
+        # de documentación tributaria. Queda marcado para revisión externa.
+        if guide_ref.strip() or exemption.strip():
+            raise BusinessError(
+                "El control interno no acredita una GRE ni una excepción legal. "
+                "Registra documentación real por separado."
+            )
+        guide_ref = ""
+        exemption = ""
     elif document_basis == DistributionDispatch.Evidence.SIMULATION:
         # Nunca constituye justificación legal: disponible exclusivamente
         # para el superusuario en una base de desarrollo con DEBUG habilitado.
@@ -378,7 +391,10 @@ def confirmar_salida(operation_id, actor, *, document_basis, guide_ref="", exemp
     DistributionOperationEvent.objects.create(
         operation=operation, actor=actor, action="dispatched",
         current={"document_number": dispatch.document_number, "status": operation.status,
-                 "simulated": document_basis == DistributionDispatch.Evidence.SIMULATION},
+                 "simulated": document_basis == DistributionDispatch.Evidence.SIMULATION,
+                 "documentation_followup_required": (
+                     document_basis == DistributionDispatch.Evidence.INTERNAL_CONTROL
+                 )},
     )
     return operation, True
 
