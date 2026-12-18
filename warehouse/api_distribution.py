@@ -36,6 +36,7 @@ from warehouse.distribution_close_incidents import (
 from warehouse.fair_destination_policy import (
     feria_compartida_entre_colegios, validar_feria_por_colegio,
 )
+from warehouse.destination_policy import validar_destino_logistico
 from warehouse.models import (
     DistributionDispatch, DistributionOperation, DistributionOperationEvent,
     DistributionOperationLine, DistributionTransportDraft, WarehouseLocation,
@@ -83,8 +84,9 @@ class OperationInput(serializers.Serializer):
                 "detail": "Indica un nombre para la operación y quién es responsable.",
             })
         try:
-            validar_feria_por_colegio(
-                data["destination"], data["adoption"].school_id,
+            validar_destino_logistico(
+                destination=data["destination"], mode=data["mode"],
+                school_id=data["adoption"].school_id,
             )
         except DjangoValidationError as exc:
             raise serializers.ValidationError({"destination_id": exc.messages}) from exc
@@ -630,6 +632,18 @@ class DistributionOperationViewSet(viewsets.ViewSet):
                     })
                 return Response(_output(get_object_or_404(_queryset(), pk=old.pk)))
 
+            # Serializa planes simultáneos al mismo depósito para que
+            # una consignación no termine mezclando colegios por concurrencia.
+            destination = WarehouseLocation.objects.select_for_update().get(
+                pk=data["destination"].pk,
+            )
+            try:
+                validar_destino_logistico(
+                    destination=destination, mode=data["mode"],
+                    school_id=adoption.school_id,
+                )
+            except DjangoValidationError as exc:
+                raise ValidationError({"destination_id": exc.messages}) from exc
             planned = validate_requested_allocation(adoption, data["items"])
             record = DistributionOperation.objects.create(
                 idempotency_key=data["idempotency_key"],
@@ -687,9 +701,20 @@ class DistributionOperationViewSet(viewsets.ViewSet):
                     "destination_id": "El origen y destino deben ser diferentes.",
                 })
             try:
-                validar_feria_por_colegio(
-                    record.destination, record.school_id, operation_id=record.pk,
-                )
+                if "destination" in values or "mode" in values:
+                    destination = WarehouseLocation.objects.select_for_update().get(
+                        pk=record.destination_id,
+                    )
+                    validar_destino_logistico(
+                        destination=destination, mode=record.mode,
+                        school_id=record.school_id, operation_id=record.pk,
+                    )
+                else:
+                    # No obligar a reconstruir destinos legados cuando solo
+                    # se corrige una fecha, cantidad o nombre del plan.
+                    validar_feria_por_colegio(
+                        record.destination, record.school_id, operation_id=record.pk,
+                    )
             except DjangoValidationError as exc:
                 raise ValidationError({"destination_id": exc.messages}) from exc
             if (
