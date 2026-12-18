@@ -46,7 +46,9 @@ def validate_receiver_name(value):
 
 def _operation_locked(operation_id):
     return get_object_or_404(
-        DistributionOperation.objects.select_for_update().select_related(
+        # Adoption y School son opcionales en distribuciones internas.
+        # En PostgreSQL un FOR UPDATE sin OF sobre LEFT JOIN nullable falla.
+        DistributionOperation.objects.select_for_update(of=("self",)).select_related(
             "source", "destination", "school", "adoption",
         ),
         pk=operation_id,
