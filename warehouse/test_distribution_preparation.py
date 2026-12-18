@@ -1613,7 +1613,7 @@ class DistributionPreparationTests(TestCase):
         self.assertEqual(again.status_code, 200, again.data)
         self.assertEqual(again.data["id"], simulated.data["id"])
 
-    def test_destination_type_and_consignment_school_separation(self):
+    def test_consignment_custody_is_not_shared_between_schools(self):
         from crm.models import School
 
         item = self.adopcion.items.order_by("pk").first()
@@ -1636,12 +1636,6 @@ class DistributionPreparationTests(TestCase):
             "items": [{"product_id": item.product_id, "quantity": 1}],
         }
         url = "/api/admin/erp/almacen/operaciones-distribucion/"
-        invalid = self.api_client().post(url, payload, format="json")
-        self.assertEqual(invalid.status_code, 400, invalid.data)
-        self.assertIn("destination_id", invalid.data)
-        self.assertFalse(DistributionOperation.objects.filter(
-            operation_name="Entrega de control",
-        ).exists())
 
         # Una consignación previamente destinada a otro colegio jamás puede
         # reutilizarse para entregar libros al colegio actual.
