@@ -1612,3 +1612,54 @@ class DistributionPreparationTests(TestCase):
         )
         self.assertEqual(again.status_code, 200, again.data)
         self.assertEqual(again.data["id"], simulated.data["id"])
+
+    def test_destination_type_and_consignment_school_separation(self):
+        from crm.models import School
+
+        item = self.adopcion.items.order_by("pk").first()
+        consignment = WarehouseLocation.objects.create(
+            code="B3-CONS-EXCLUSIVE", name="Consignación exclusiva",
+            kind=WarehouseLocation.Kind.CONSIGNMENT,
+        )
+        store = WarehouseLocation.objects.create(
+            code="B3-STORE-TEST", name="Punto de venta de prueba",
+            kind=WarehouseLocation.Kind.STORE,
+        )
+        payload = {
+            "idempotency_key": str(uuid4()),
+            "adoption_id": self.adopcion.pk,
+            "mode": "point_of_sale",
+            "source_id": self.main.pk,
+            "destination_id": consignment.pk,
+            "operation_name": "Entrega de control",
+            "responsible_name": "Responsable de prueba",
+            "items": [{"product_id": item.product_id, "quantity": 1}],
+        }
+        url = "/api/admin/erp/almacen/operaciones-distribucion/"
+        invalid = self.api_client().post(url, payload, format="json")
+        self.assertEqual(invalid.status_code, 400, invalid.data)
+        self.assertIn("destination_id", invalid.data)
+        self.assertFalse(DistributionOperation.objects.filter(
+            operation_name="Entrega de control",
+        ).exists())
+
+        # Una consignación previamente destinada a otro colegio jamás puede
+        # reutilizarse para entregar libros al colegio actual.
+        other_school = School.objects.create(name="Colegio custodio diferente")
+        DistributionOperation.objects.create(
+            idempotency_key=uuid4(), adoption=self.adopcion,
+            school=other_school, source=self.main, destination=consignment,
+            mode=DistributionOperation.Mode.CONSIGNMENT,
+            operation_name="Consignación de colegio diferente",
+            responsible_name="Responsable de prueba", created_by=self.user,
+        )
+        payload["mode"] = "consignment"
+        duplicate_school = self.api_client().post(url, payload, format="json")
+        self.assertEqual(duplicate_school.status_code, 400, duplicate_school.data)
+        self.assertIn("destination_id", duplicate_school.data)
+
+        payload["mode"] = "point_of_sale"
+        payload["destination_id"] = store.pk
+        allowed = self.api_client().post(url, payload, format="json")
+        self.assertEqual(allowed.status_code, 201, allowed.data)
+        self.assertEqual(allowed.data["destination_id"], store.pk)
