@@ -1840,6 +1840,15 @@ class DistributionPreparationTests(TestCase):
             "receiver_name": "Rocio Chihuan", "confirmed": True,
         }
         existing_count = StockTransfer.objects.count()
+        from django.core.exceptions import ValidationError as BusinessValidationError
+        with self.assertRaises(BusinessValidationError):
+            registrar_traslado(
+                actor=self.user, stock_entry_id=stock_id,
+                source_id=self.fair.pk, destination_id=store.pk, quantity=1,
+                idempotency_key=uuid4(), entrega_confirmada=True,
+                notes="Intento de traslado sin asociar a la feria",
+            )
+        self.assertEqual(StockTransfer.objects.count(), existing_count)
         moved = client.post(url, payload, format="json")
         self.assertEqual(moved.status_code, 201, moved.data)
         self.assertEqual(StockTransfer.objects.count(), existing_count + 1)
