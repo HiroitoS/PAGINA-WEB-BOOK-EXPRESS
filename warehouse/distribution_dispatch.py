@@ -107,13 +107,37 @@ def output_dispatch(operation):
         item.get("quantity", 0)
         for event in return_history for item in event["details"]
     )
+    # Traslados Feria → Tienda vinculados por entrega y lote, sin ventas.
+    fair_store_transfers = [{
+        "id": event.pk, "line_id": event.current["line_id"],
+        "stock_entry_id": event.current["stock_entry_id"],
+        "transfer_id": event.current["transfer_id"],
+        "reference": f'BE-TI-{event.current["transfer_id"]:06d}',
+        "quantity": event.current["quantity"],
+        "destination_id": event.current["destination_id"],
+        "destination": event.current["destination_name"],
+        "receiver_name": event.current["receiver_name"],
+        "recorded_by": event.actor.get_username(),
+        "recorded_at": event.created_at,
+    } for event in DistributionOperationEvent.objects.filter(
+        operation=operation, action="fair_store_transfer",
+    ).select_related("actor").order_by("created_at", "pk")]
+    transferred_to_store = sum(item["quantity"] for item in fair_store_transfers)
+    returned_by_line = defaultdict(int)
+    for event in return_history:
+        for item in event["details"]:
+            returned_by_line[item["line_id"]] += item["quantity"]
+    transferred_by_line = defaultdict(int)
+    for item in fair_store_transfers:
+        transferred_by_line[item["line_id"]] += item["quantity"]
     # Sin ventas confirmadas vinculadas a esta operación no existe
     # conciliación comercial. No confundir "sin retorno" con "vendido".
     reconciliation = {
         "delivered": dispatched_total if dispatch.status == DistributionDispatch.Status.RECEIVED else None,
         "returned": returned_total,
+        "transferred_to_store": transferred_to_store,
         "not_returned": (
-            dispatched_total - returned_total
+            dispatched_total - returned_total - transferred_to_store
             if dispatch.status == DistributionDispatch.Status.RECEIVED else None
         ),
         "sold": None,
@@ -194,12 +218,19 @@ def output_dispatch(operation):
             "receipt_number": numero_guia_lote(row.reservation.stock_entry),
             "quantity": row.quantity,
             "stock_entry_id": row.reservation.stock_entry_id,
+            "returned_quantity": returned_by_line[row.pk],
+            "transferred_to_store": transferred_by_line[row.pk],
+            "remaining_at_destination": (
+                row.quantity - returned_by_line[row.pk] - transferred_by_line[row.pk]
+                if dispatch.status == DistributionDispatch.Status.RECEIVED else None
+            ),
         } for row in lines],
         "total": dispatched_total,
         "reconciliation": reconciliation,
         "close_incidents": close_incidents,
         "fair_returns": return_history,
         "destination_returns": return_history,
+        "fair_store_transfers": fair_store_transfers,
         "internal_return_plans": internal_return_plans,
         "arrival_diagnoses": diagnoses,
         "arrival_incidents": [
@@ -702,6 +733,92 @@ def preparar_retorno_destino(
 
 
 @transaction.atomic
+def trasladar_feria_a_tienda(
+    operation_id, actor, *, idempotency_key, line_id,
+    destination_id, quantity, receiver_name, confirmed,
+):
+    """Traslado físico comprobado; liga movimiento de stock con feria y lote."""
+    if confirmed is not True:
+        raise BusinessError("Confirma que la tienda recibió físicamente los libros.")
+    receiver_name = validate_receiver_name(receiver_name)
+    operation = _operation_locked(operation_id)
+    if (operation.mode != DistributionOperation.Mode.FAIR
+            or operation.status != DistributionOperation.Status.DELIVERED):
+        raise BusinessError("Solo puedes trasladar libros de una feria recibida.")
+    dispatch = get_object_or_404(
+        DistributionDispatch.objects.select_for_update(),
+        operation=operation, status=DistributionDispatch.Status.RECEIVED,
+    )
+    request = {
+        "key": str(idempotency_key), "line_id": line_id, "quantity": quantity,
+        "destination_id": destination_id, "receiver_name": receiver_name,
+    }
+    existing = DistributionOperationEvent.objects.filter(
+        operation=operation, action="fair_store_transfer",
+        current__key=str(idempotency_key),
+    ).first()
+    if existing:
+        if existing.current.get("request") != request:
+            raise BusinessError("Esta clave ya corresponde a otro traslado.")
+        return operation, existing, False
+
+    from warehouse.models import WarehouseLocation
+    store = WarehouseLocation.objects.filter(
+        pk=destination_id, kind=WarehouseLocation.Kind.STORE, is_active=True,
+    ).first()
+    if store is None:
+        raise BusinessError("Selecciona una tienda activa.")
+    if operation.destination.kind != WarehouseLocation.Kind.FAIR:
+        raise BusinessError("La entrega no pertenece a una feria física.")
+    line = dispatch.lines.select_related("reservation__stock_entry").filter(
+        pk=line_id,
+    ).first()
+    if line is None:
+        raise BusinessError("El lote no pertenece a esta entrega.")
+    if type(quantity) is not int or quantity < 1:
+        raise BusinessError("La cantidad debe ser positiva.")
+    returned = 0
+    moved = 0
+    for event in DistributionOperationEvent.objects.filter(
+        operation=operation,
+        action__in=["fair_return_recorded", "fair_store_transfer"],
+    ):
+        if event.action == "fair_store_transfer":
+            if event.current["line_id"] == line_id:
+                moved += event.current["quantity"]
+        else:
+            returned += sum(
+                item["quantity"] for item in event.current.get("lines", [])
+                if item["line_id"] == line_id
+            )
+    if quantity + returned + moved > line.quantity:
+        raise BusinessError("No quedan suficientes libros de esta entrega en feria.")
+    movement, _ = registrar_traslado(
+        actor=actor, stock_entry_id=line.reservation.stock_entry_id,
+        source_id=operation.destination_id, destination_id=store.pk,
+        quantity=quantity, idempotency_key=idempotency_key,
+        entrega_confirmada=True,
+        notes=(
+            f"Feria {operation.pk} / guía {dispatch.document_number} / "
+            f"lote {line.pk} / recibe {receiver_name}"
+        )[:500],
+    )
+    event = DistributionOperationEvent.objects.create(
+        operation=operation, actor=actor, action="fair_store_transfer",
+        current={
+            "key": str(idempotency_key), "request": request,
+            "line_id": line.pk, "quantity": quantity,
+            "stock_entry_id": line.reservation.stock_entry_id,
+            "transfer_id": movement.pk, "destination_id": store.pk,
+            "destination_name": store.name, "receiver_name": receiver_name,
+            "source_document": dispatch.document_number,
+            "documentation_followup_required": True,
+        },
+    )
+    return operation, event, True
+
+
+@transaction.atomic
 def registrar_retorno_fisico_feria(
     operation_id, actor, *, idempotency_key, receiver_name,
     transport_reference, lines, reason, received_confirmed,
@@ -831,9 +948,16 @@ def registrar_retorno_fisico_feria(
     ):
         for item in event.current.get("lines", []):
             previous[item["line_id"]] += item["quantity"]
+    moved_to_store = defaultdict(int)
+    for event in DistributionOperationEvent.objects.filter(
+        operation=operation, action="fair_store_transfer",
+    ):
+        moved_to_store[event.current["line_id"]] += event.current["quantity"]
     for line_id, quantity in quantities.items():
-        if quantity + previous[line_id] > dispatched[line_id].quantity:
-            raise BusinessError("El retorno supera las unidades entregadas de este lote.")
+        if quantity + previous[line_id] + moved_to_store[line_id] > dispatched[line_id].quantity:
+            raise BusinessError(
+                "El retorno supera el saldo del lote después de los traslados a tienda."
+            )
 
     # Bloqueo ordenado compartido con movimientos directos y cortesías.
     entry_ids = sorted({dispatched[line_id].reservation.stock_entry_id for line_id in quantities})
