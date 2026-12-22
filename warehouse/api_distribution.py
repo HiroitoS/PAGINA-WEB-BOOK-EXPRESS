@@ -27,7 +27,7 @@ from warehouse.distribution_preparation import (
 from warehouse.distribution_dispatch import (
     crear_documento_interno, confirmar_salida, confirmar_recepcion_destino,
     documentar_diferencia_persistente, preparar_retorno_destino,
-    registrar_retorno_fisico_feria, output_dispatch,
+    registrar_retorno_fisico_feria, trasladar_feria_a_tienda, output_dispatch,
     reportar_diferencia_llegada, resolver_diferencia_por_reconteo,
 )
 from warehouse.distribution_close_incidents import (
@@ -219,6 +219,15 @@ class FairReturnInput(serializers.Serializer):
     reason = serializers.CharField(min_length=15, max_length=500, trim_whitespace=True)
     received_confirmed = serializers.BooleanField()
     lines = FairReturnLine(many=True, allow_empty=False)
+
+
+class FairStoreTransferInput(serializers.Serializer):
+    idempotency_key = serializers.UUIDField()
+    line_id = serializers.IntegerField(min_value=1)
+    destination_id = serializers.IntegerField(min_value=1)
+    quantity = serializers.IntegerField(min_value=1)
+    receiver_name = serializers.CharField(min_length=6, max_length=180, trim_whitespace=True)
+    confirmed = serializers.BooleanField()
 
 
 class CloseDifferenceInput(serializers.Serializer):
@@ -1007,6 +1016,27 @@ class DistributionOperationViewSet(viewsets.ViewSet):
             raise ValidationError({"detail": exc.messages}) from exc
         payload = output_dispatch(operation)
         payload["return_event_id"] = event.pk
+        return Response(
+            payload,
+            status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
+        )
+
+    @action(detail=True, methods=["post"], url_path="trasladar-feria-tienda")
+    def fair_to_store(self, request, pk=None):
+        """Traslado directo documentado y conciliado con la feria de origen."""
+        self._authorize(request, write=True)
+        if not usuario_tiene_permiso(request.user, "warehouse.manage_stock_transfers"):
+            raise PermissionDenied("No tienes permiso para confirmar traslados.")
+        form = FairStoreTransferInput(data=request.data)
+        form.is_valid(raise_exception=True)
+        try:
+            operation, event, created = trasladar_feria_a_tienda(
+                pk, request.user, **form.validated_data,
+            )
+        except DjangoValidationError as exc:
+            raise ValidationError({"detail": exc.messages}) from exc
+        payload = output_dispatch(operation)
+        payload["transfer_event_id"] = event.pk
         return Response(
             payload,
             status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
