@@ -89,6 +89,7 @@ def resumen_preparacion(operation):
             "stock_entry_id": entry.pk,
             "product_id": entry.product_id,
             "product": entry.product.name,
+            "product_code": entry.product.code or "",
             "receipt_number": numero_guia_lote(entry),
             "physical_at_origin": actual,
             "reserved_global": reserved,
@@ -100,13 +101,14 @@ def resumen_preparacion(operation):
             ),
         })
     items = []
-    for line in operation.items.all().order_by("pk"):
+    for line in operation.items.select_related("product").order_by("pk"):
         options = by_product.get(line.product_id, [])
         own = sum(r["reserved_for_this_operation"] for r in options)
         free = sum(r["free"] for r in options)
         items.append({
             "product_id": line.product_id,
             "product": line.product_name_snapshot,
+            "product_code": line.product.code or "",
             "planned": line.quantity_planned,
             "free_at_origin": free,
             "already_reserved": own,
@@ -130,6 +132,7 @@ def resumen_preparacion(operation):
             {
                 "id": row.pk, "stock_entry_id": row.stock_entry_id,
                 "product": row.stock_entry.product.name,
+                "product_code": row.stock_entry.product.code or "",
                 "receipt_number": numero_guia_lote(row.stock_entry),
                 "quantity": row.quantity, "counted_quantity": row.counted_quantity,
                 "status": row.status,
