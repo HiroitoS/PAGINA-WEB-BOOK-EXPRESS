@@ -802,6 +802,7 @@ def trasladar_feria_a_tienda(
             f"Feria {operation.pk} / guía {dispatch.document_number} / "
             f"lote {line.pk} / recibe {receiver_name}"
         )[:500],
+        linked_fair_dispatch_line_id=line.pk,
     )
     event = DistributionOperationEvent.objects.create(
         operation=operation, actor=actor, action="fair_store_transfer",
