@@ -87,6 +87,7 @@ def saldo_en_ubicacion(entry, location_id):
 def registrar_traslado(
     *, actor, stock_entry_id, source_id, destination_id,
     quantity, idempotency_key, entrega_confirmada=False, notes="",
+    linked_fair_dispatch_line_id=None,
 ):
     if not actor or not actor.is_authenticated or not usuario_tiene_permiso(
         actor, "warehouse.manage_stock_transfers"
@@ -134,6 +135,21 @@ def registrar_traslado(
     }
     if len(ubicaciones) != 2 or any(not loc.is_active for loc in ubicaciones.values()):
         raise ValidationError("Selecciona dos ubicaciones activas y válidas.")
+
+    # Nunca perder la conciliación de una feria por registrar la misma salida
+    # desde Traslados directos: debe identificarse la entrega y lote original.
+    if (ubicaciones[source_id].kind == WarehouseLocation.Kind.FAIR
+            and ubicaciones[destination_id].kind == WarehouseLocation.Kind.STORE
+            and not linked_fair_dispatch_line_id
+            and DistributionDispatchLine.objects.filter(
+                reservation__stock_entry=entry,
+                dispatch__status=DistributionDispatch.Status.RECEIVED,
+                dispatch__operation__destination_id=source_id,
+            ).exists()):
+        raise ValidationError(
+            "Este lote pertenece a una entrega de feria. Registra el traslado "
+            "desde la tarjeta de esa feria para mantener su conciliación."
+        )
 
     saldo = saldo_en_ubicacion(entry, source_id)
     reservado = DistributionStockReservation.objects.filter(
