@@ -94,6 +94,29 @@ class DistributionPreparationTests(TestCase):
     def endpoint(self, op_id, action):
         return f"/api/admin/erp/almacen/operaciones-distribucion/{op_id}/{action}/"
 
+    def test_resumen_de_preparacion_muestra_codigo_real_del_producto_y_lote(self):
+        from catalog.models import Product
+        client = self.api_client()
+        op_id = self.plan()
+        products = list(Product.objects.filter(
+            pk__in=self.adopcion.items.values_list("product_id", flat=True),
+        ))
+        expected = {product.pk: product.code or "" for product in products}
+        result = client.get(self.endpoint(op_id, "preparacion"))
+        self.assertEqual(result.status_code, 200, result.data)
+        for item in result.data["items"]:
+            self.assertEqual(item["product_code"], expected[item["product_id"]])
+            for lot in item["lots"]:
+                self.assertEqual(lot["product_code"], expected[item["product_id"]])
+        reserved = client.post(
+            self.endpoint(op_id, "reservar"), {}, format="json",
+        )
+        self.assertEqual(reserved.status_code, 201, reserved.data)
+        refreshed = client.get(self.endpoint(op_id, "preparacion"))
+        self.assertEqual(refreshed.status_code, 200, refreshed.data)
+        for reservation in refreshed.data["reservations"]:
+            self.assertIn(reservation["product_code"], expected.values())
+
     def test_alerta_reposicion_refleja_demanda_planificada_sin_crear_pedido(self):
         from unittest.mock import patch
 
