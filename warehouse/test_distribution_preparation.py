@@ -1887,6 +1887,11 @@ class DistributionPreparationTests(TestCase):
         self.assertEqual(success.status_code, 201, success.data)
         self.assertEqual(success.data["transfer_batch_total"], 4)
         self.assertEqual(len(success.data["transfer_batch_event_ids"]), 2)
+        self.assertEqual(len(success.data["fair_store_batches"]), 1)
+        batch = success.data["fair_store_batches"][0]
+        self.assertTrue(batch["reference"].startswith("BE-TB-"))
+        self.assertEqual(batch["total"], 4)
+        self.assertEqual(len(batch["lines"]), 2)
         self.assertEqual(StockTransfer.objects.count(), transfer_before + 2)
         self.assertEqual(success.data["reconciliation"]["transferred_to_store"], 4)
         self.assertEqual(success.data["reconciliation"]["not_returned"], 6)
