@@ -122,6 +122,27 @@ def output_dispatch(operation):
     } for event in DistributionOperationEvent.objects.filter(
         operation=operation, action="fair_store_transfer",
     ).select_related("actor").order_by("created_at", "pk")]
+    transferred_by_event = {item["id"]: item for item in fair_store_transfers}
+    fair_store_batches = []
+    for event in DistributionOperationEvent.objects.filter(
+        operation=operation, action="fair_store_transfer_batch",
+    ).select_related("actor").order_by("created_at", "pk"):
+        batch_lines = [
+            transferred_by_event[event_id]
+            for event_id in event.current.get("event_ids", [])
+            if event_id in transferred_by_event
+        ]
+        fair_store_batches.append({
+            "id": event.pk,
+            "reference": f"BE-TB-{event.pk:07d}",
+            "destination_id": event.current.get("destination_id"),
+            "destination": batch_lines[0]["destination"] if batch_lines else "",
+            "receiver_name": batch_lines[0]["receiver_name"] if batch_lines else "",
+            "recorded_by": event.actor.get_username(),
+            "recorded_at": event.created_at,
+            "total": sum(line["quantity"] for line in batch_lines),
+            "lines": batch_lines,
+        })
     transferred_to_store = sum(item["quantity"] for item in fair_store_transfers)
     returned_by_line = defaultdict(int)
     for event in return_history:
@@ -231,6 +252,7 @@ def output_dispatch(operation):
         "fair_returns": return_history,
         "destination_returns": return_history,
         "fair_store_transfers": fair_store_transfers,
+        "fair_store_batches": fair_store_batches,
         "internal_return_plans": internal_return_plans,
         "arrival_diagnoses": diagnoses,
         "arrival_incidents": [
