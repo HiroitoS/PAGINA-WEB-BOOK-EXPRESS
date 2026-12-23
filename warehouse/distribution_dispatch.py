@@ -820,6 +820,69 @@ def trasladar_feria_a_tienda(
 
 
 @transaction.atomic
+def trasladar_lotes_feria_a_tienda(
+    operation_id, actor, *, idempotency_key, destination_id,
+    lines, receiver_name, confirmed,
+):
+    """Traslado de varios lotes en un solo acto, todo o nada.
+
+    Reutiliza los controles por lote; si falla uno no se mueve ninguno.
+    La clave de lote se deriva de la clave del grupo para poder reintentar.
+    """
+    if confirmed is not True:
+        raise BusinessError("Confirma la recepción física de todos los libros en Tienda.")
+    receiver_name = validate_receiver_name(receiver_name)
+    if not lines or len(lines) > 100:
+        raise BusinessError("Indica entre uno y cien lotes para este traslado.")
+    ids = [line["line_id"] for line in lines]
+    if len(ids) != len(set(ids)):
+        raise BusinessError("Un mismo lote no puede repetirse dentro del traslado.")
+
+    batch_lines = sorted(
+        [{"line_id": line["line_id"], "quantity": line["quantity"]} for line in lines],
+        key=lambda item: item["line_id"],
+    )
+    request = {
+        "destination_id": destination_id,
+        "receiver_name": receiver_name,
+        "lines": batch_lines,
+    }
+    operation = _operation_locked(operation_id)
+    existing = DistributionOperationEvent.objects.filter(
+        operation=operation, action="fair_store_transfer_batch",
+        current__key=str(idempotency_key),
+    ).first()
+    if existing:
+        if existing.current.get("request") != request:
+            raise BusinessError("Esta clave ya corresponde a otro traslado agrupado.")
+        return operation, existing, False
+
+    events = []
+    namespace = UUID(str(idempotency_key))
+    for line in batch_lines:
+        operation, transfer_event, _ = trasladar_feria_a_tienda(
+            operation_id, actor,
+            idempotency_key=uuid5(namespace, f'fair-store-line-{line["line_id"]}'),
+            line_id=line["line_id"], destination_id=destination_id,
+            quantity=line["quantity"], receiver_name=receiver_name,
+            confirmed=True,
+        )
+        events.append(transfer_event.pk)
+
+    # Se graba únicamente si todos los movimientos fueron válidos.
+    batch = DistributionOperationEvent.objects.create(
+        operation=operation, actor=actor, action="fair_store_transfer_batch",
+        current={
+            "key": str(idempotency_key), "request": request,
+            "event_ids": events,
+            "total": sum(item["quantity"] for item in batch_lines),
+            "destination_id": destination_id,
+        },
+    )
+    return operation, batch, True
+
+
+@transaction.atomic
 def registrar_retorno_fisico_feria(
     operation_id, actor, *, idempotency_key, receiver_name,
     transport_reference, lines, reason, received_confirmed,
