@@ -1820,6 +1820,99 @@ class DistributionPreparationTests(TestCase):
                          sum(before.get((entry.pk, self.main.pk), 0)
                              for entry in self.entries) - len(products))
 
+    def test_feria_tienda_varios_lotes_atomico_idempotente_y_sin_venta(self):
+        """Dos productos en un solo acto; el fallo de un lote revierte todos."""
+        from warehouse.models import StockTransfer, WarehouseLocation
+        from warehouse.transfers import posiciones_lotes
+
+        client = self.api_client()
+        operation_id = self.plan(quantities=(5, 5))
+        reserved = client.post(self.endpoint(operation_id, "reservar"), {}, format="json")
+        self.assertEqual(reserved.status_code, 201, reserved.data)
+        prepared = client.post(self.endpoint(operation_id, "confirmar-preparacion"), {
+            "counts": [
+                {"reservation_id": row["id"], "counted": row["quantity"]}
+                for row in reserved.data["reservations"]
+            ],
+        }, format="json")
+        self.assertEqual(prepared.status_code, 200, prepared.data)
+        documented = client.post(self.endpoint(operation_id, "documento-interno"), {
+            "idempotency_key": str(uuid4()),
+        }, format="json")
+        self.assertEqual(documented.status_code, 201, documented.data)
+        departed = client.post(self.endpoint(operation_id, "confirmar-salida"), {
+            "evidence_kind": "internal_control",
+            "physical_dispatch_confirmed": True,
+        }, format="json")
+        self.assertEqual(departed.status_code, 201, departed.data)
+        received = client.post(self.endpoint(operation_id, "confirmar-llegada"), {
+            "receiver_name": "Rocio Chihuan",
+            "arrival_confirmed": True,
+            "counts": [
+                {"line_id": row["id"], "counted": row["quantity"]}
+                for row in departed.data["lines"]
+            ],
+        }, format="json")
+        self.assertEqual(received.status_code, 200, received.data)
+        self.assertEqual(len(received.data["lines"]), 2)
+        store = WarehouseLocation.objects.create(
+            code="B3-BULK-STORE", name="Tienda lote agrupado B3",
+            kind=WarehouseLocation.Kind.STORE,
+        )
+        lines = [{"line_id": line["id"], "quantity": 2} for line in received.data["lines"]]
+        request = {
+            "idempotency_key": str(uuid4()), "destination_id": store.pk,
+            "receiver_name": "Rocio Chihuan", "confirmed": True,
+            "lines": lines,
+        }
+        url = self.endpoint(operation_id, "trasladar-feria-tienda-lotes")
+        transfer_before = StockTransfer.objects.count()
+        original = posiciones_lotes(self.entries)
+
+        invalid = client.post(url, {
+            **request,
+            "lines": [lines[0], {**lines[1], "quantity": 6}],
+        }, format="json")
+        self.assertEqual(invalid.status_code, 400, invalid.data)
+        self.assertEqual(StockTransfer.objects.count(), transfer_before)
+        self.assertEqual(posiciones_lotes(self.entries), original)
+
+        duplicate = client.post(url, {
+            **request, "lines": [lines[0], lines[0]],
+        }, format="json")
+        self.assertEqual(duplicate.status_code, 400, duplicate.data)
+        self.assertEqual(StockTransfer.objects.count(), transfer_before)
+
+        success = client.post(url, request, format="json")
+        self.assertEqual(success.status_code, 201, success.data)
+        self.assertEqual(success.data["transfer_batch_total"], 4)
+        self.assertEqual(len(success.data["transfer_batch_event_ids"]), 2)
+        self.assertEqual(StockTransfer.objects.count(), transfer_before + 2)
+        self.assertEqual(success.data["reconciliation"]["transferred_to_store"], 4)
+        self.assertEqual(success.data["reconciliation"]["not_returned"], 6)
+        self.assertEqual(success.data["reconciliation"]["returned"], 0)
+        self.assertIsNone(success.data["reconciliation"]["sold"])
+
+        reattempt = client.post(url, request, format="json")
+        self.assertEqual(reattempt.status_code, 200, reattempt.data)
+        self.assertEqual(StockTransfer.objects.count(), transfer_before + 2)
+        self.assertEqual(reattempt.data["transfer_batch_id"], success.data["transfer_batch_id"])
+
+        changed = client.post(url, {
+            **request, "lines": [lines[0], {**lines[1], "quantity": 3}],
+        }, format="json")
+        self.assertEqual(changed.status_code, 400, changed.data)
+        self.assertEqual(StockTransfer.objects.count(), transfer_before + 2)
+
+        after = posiciones_lotes(self.entries)
+        for line in received.data["lines"]:
+            entry_id = line["stock_entry_id"]
+            self.assertEqual(
+                after[(entry_id, self.fair.pk)],
+                original[(entry_id, self.fair.pk)] - 2,
+            )
+            self.assertEqual(after[(entry_id, store.pk)], 2)
+
     def test_feria_to_store_updates_reconciliation_without_sale(self):
         """Feria semanal: retirar a Tienda no simula un retorno al Principal."""
         from warehouse.transfers import posiciones_lotes
