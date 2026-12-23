@@ -27,7 +27,8 @@ from warehouse.distribution_preparation import (
 from warehouse.distribution_dispatch import (
     crear_documento_interno, confirmar_salida, confirmar_recepcion_destino,
     documentar_diferencia_persistente, preparar_retorno_destino,
-    registrar_retorno_fisico_feria, trasladar_feria_a_tienda, output_dispatch,
+    registrar_retorno_fisico_feria, trasladar_feria_a_tienda,
+    trasladar_lotes_feria_a_tienda, output_dispatch,
     reportar_diferencia_llegada, resolver_diferencia_por_reconteo,
 )
 from warehouse.distribution_close_incidents import (
@@ -228,6 +229,25 @@ class FairStoreTransferInput(serializers.Serializer):
     quantity = serializers.IntegerField(min_value=1)
     receiver_name = serializers.CharField(min_length=6, max_length=180, trim_whitespace=True)
     confirmed = serializers.BooleanField()
+
+
+class FairStoreTransferBatchLine(serializers.Serializer):
+    line_id = serializers.IntegerField(min_value=1)
+    quantity = serializers.IntegerField(min_value=1)
+
+
+class FairStoreTransferBatchInput(serializers.Serializer):
+    idempotency_key = serializers.UUIDField()
+    destination_id = serializers.IntegerField(min_value=1)
+    lines = FairStoreTransferBatchLine(many=True, allow_empty=False, max_length=100)
+    receiver_name = serializers.CharField(min_length=6, max_length=180, trim_whitespace=True)
+    confirmed = serializers.BooleanField()
+
+    def validate_lines(self, lines):
+        identifiers = [item["line_id"] for item in lines]
+        if len(identifiers) != len(set(identifiers)):
+            raise serializers.ValidationError("No repitas el mismo lote en el traslado.")
+        return lines
 
 
 class CloseDifferenceInput(serializers.Serializer):
@@ -1037,6 +1057,29 @@ class DistributionOperationViewSet(viewsets.ViewSet):
             raise ValidationError({"detail": exc.messages}) from exc
         payload = output_dispatch(operation)
         payload["transfer_event_id"] = event.pk
+        return Response(
+            payload,
+            status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
+        )
+
+    @action(detail=True, methods=["post"], url_path="trasladar-feria-tienda-lotes")
+    def fair_to_store_bulk(self, request, pk=None):
+        """Varios libros/lotes a la misma tienda en una operación atómica."""
+        self._authorize(request, write=True)
+        if not usuario_tiene_permiso(request.user, "warehouse.manage_stock_transfers"):
+            raise PermissionDenied("No tienes permiso para confirmar traslados.")
+        form = FairStoreTransferBatchInput(data=request.data)
+        form.is_valid(raise_exception=True)
+        try:
+            operation, batch, created = trasladar_lotes_feria_a_tienda(
+                pk, request.user, **form.validated_data,
+            )
+        except DjangoValidationError as exc:
+            raise ValidationError({"detail": exc.messages}) from exc
+        payload = output_dispatch(operation)
+        payload["transfer_batch_id"] = batch.pk
+        payload["transfer_batch_total"] = batch.current["total"]
+        payload["transfer_batch_event_ids"] = batch.current["event_ids"]
         return Response(
             payload,
             status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
