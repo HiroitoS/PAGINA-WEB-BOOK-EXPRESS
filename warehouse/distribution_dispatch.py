@@ -236,6 +236,7 @@ def output_dispatch(operation):
             "id": row.pk,
             "reservation_id": row.reservation_id,
             "product": row.reservation.stock_entry.product.name,
+            "product_code": row.reservation.stock_entry.product.code or "",
             "receipt_number": numero_guia_lote(row.reservation.stock_entry),
             "quantity": row.quantity,
             "stock_entry_id": row.reservation.stock_entry_id,
