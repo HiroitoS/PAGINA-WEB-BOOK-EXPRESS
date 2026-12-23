@@ -12,7 +12,10 @@ from django.db import transaction
 from django.db.models import Q, Sum
 
 from accounts.permissions import usuario_tiene_permiso
-from warehouse.models import StockEntry, StockMovement, StockTransfer, WarehouseLocation
+from warehouse.models import (
+    DistributionDispatch, DistributionDispatchLine, DistributionStockReservation,
+    StockEntry, StockMovement, StockTransfer, WarehouseLocation,
+)
 
 
 def posiciones_lotes(entries):
@@ -51,6 +54,27 @@ def posiciones_lotes(entries):
     ):
         saldos[(move["stock_entry_id"], move["source_id"])] -= move["total"]
         saldos[(move["stock_entry_id"], move["destination_id"])] += move["total"]
+
+    # El despacho B4 sale del origen al confirmar salida, pero NO entra en
+    # destino hasta que el responsable confirme físicamente la recepción.
+    # El inventario global de StockEntry no cambia: el saldo temporal se
+    # consulta como «en tránsito» y nunca se duplica en ambas ubicaciones.
+    for row in DistributionDispatchLine.objects.filter(
+        reservation__stock_entry_id__in=ids,
+        dispatch__status__in=[
+            DistributionDispatch.Status.IN_TRANSIT,
+            DistributionDispatch.Status.RECEIVED,
+        ],
+    ).values(
+        "reservation__stock_entry_id", "dispatch__operation__source_id",
+        "dispatch__operation__destination_id", "dispatch__status",
+    ).annotate(total=Sum("quantity")):
+        entry_id = row["reservation__stock_entry_id"]
+        origin_id = row["dispatch__operation__source_id"]
+        destination_id = row["dispatch__operation__destination_id"]
+        saldos[(entry_id, origin_id)] -= row["total"]
+        if row["dispatch__status"] == DistributionDispatch.Status.RECEIVED:
+            saldos[(entry_id, destination_id)] += row["total"]
     return dict(saldos)
 
 
@@ -63,6 +87,7 @@ def saldo_en_ubicacion(entry, location_id):
 def registrar_traslado(
     *, actor, stock_entry_id, source_id, destination_id,
     quantity, idempotency_key, entrega_confirmada=False, notes="",
+    linked_fair_dispatch_line_id=None,
 ):
     if not actor or not actor.is_authenticated or not usuario_tiene_permiso(
         actor, "warehouse.manage_stock_transfers"
@@ -111,10 +136,31 @@ def registrar_traslado(
     if len(ubicaciones) != 2 or any(not loc.is_active for loc in ubicaciones.values()):
         raise ValidationError("Selecciona dos ubicaciones activas y válidas.")
 
-    saldo = saldo_en_ubicacion(entry, source_id)
-    if saldo < quantity:
+    # Nunca perder la conciliación de una feria por registrar la misma salida
+    # desde Traslados directos: debe identificarse la entrega y lote original.
+    if (ubicaciones[source_id].kind == WarehouseLocation.Kind.FAIR
+            and ubicaciones[destination_id].kind == WarehouseLocation.Kind.STORE
+            and not linked_fair_dispatch_line_id
+            and DistributionDispatchLine.objects.filter(
+                reservation__stock_entry=entry,
+                dispatch__status=DistributionDispatch.Status.RECEIVED,
+                dispatch__operation__destination_id=source_id,
+            ).exists()):
         raise ValidationError(
-            f"Solo hay {max(saldo, 0)} unidades conformes en el almacén de origen."
+            "Este lote pertenece a una entrega de feria. Registra el traslado "
+            "desde la tarjeta de esa feria para mantener su conciliación."
+        )
+
+    saldo = saldo_en_ubicacion(entry, source_id)
+    reservado = DistributionStockReservation.objects.filter(
+        stock_entry=entry, source_id=source_id,
+        status=DistributionStockReservation.Status.ACTIVE,
+    ).aggregate(total=Sum("quantity"))["total"] or 0
+    libre = max(0, saldo - reservado)
+    if libre < quantity:
+        raise ValidationError(
+            f"Solo hay {libre} unidades libres en el origen. "
+            f"Hay {reservado} unidades reservadas para entregas en preparación."
         )
     move = StockTransfer.objects.create(
         stock_entry=entry,

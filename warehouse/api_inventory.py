@@ -1,5 +1,7 @@
 """API de Inventario y movimientos; separada de Recepción sin cambiar rutas."""
-from decimal import Decimal
+from datetime import timedelta
+from django.utils import timezone
+from decimal import Decimal, ROUND_HALF_UP
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db.models import Sum, F, Q, OuterRef, Subquery, DecimalField, ExpressionWrapper, Case, When, Value, IntegerField
@@ -14,6 +16,7 @@ from warehouse.models import GoodsReceipt, StockEntry, StockMovement
 from warehouse.inventory import registrar_entrada_recepcion
 from warehouse.stock_movements import registrar_cortesia, saldo_entrada
 from warehouse.valuation import valorizar_por_editorial
+from warehouse.consolidated import consultar_consolidado
 
 
 class CourtesyInputSerializer(serializers.Serializer):
@@ -34,8 +37,9 @@ class InventoryEntryViewSet(viewsets.ReadOnlyModelViewSet):
             raise PermissionDenied("No tienes permiso para consultar inventario.")
         qs = StockEntry.objects.select_related(
             "product__provider", "receipt_line__receipt",
-            "receipt_line__order_item__order__school", "posted_by",
-        ).order_by("-created_at", "-pk")
+            "receipt_line__order_item__order__school",
+            "direct_line__receipt", "posted_by",
+        ).prefetch_related("direct_line__school_allocations__school").order_by("-created_at", "-pk")
         provider = self.request.query_params.get("provider")
         if provider:
             if not provider.isdecimal():
@@ -65,28 +69,39 @@ class InventoryEntryViewSet(viewsets.ReadOnlyModelViewSet):
     @staticmethod
     def _item(entry, net_available=None):
         receipt_line = entry.receipt_line
-        order_item = receipt_line.order_item
+        order_item = receipt_line.order_item if receipt_line else None
+        direct_line = entry.direct_line if not receipt_line else None
+        order = order_item.order if order_item else None
+        school_splits = list(direct_line.school_allocations.all()) if direct_line else []
         return {
             "id": entry.pk,
             "product_id": entry.product_id,
             "product": entry.product.name,
             "editorial": entry.product.provider.name,
-            "receipt_id": receipt_line.receipt_id,
-            "guide": receipt_line.receipt.document_number,
-            "order_id": order_item.order_id,
-            "school_id": order_item.order.school_id,
-            "school": order_item.order.school_name_snapshot or (
-                order_item.order.school.name if order_item.order.school_id else "Pedido independiente"
-            ),
+            "receipt_id": receipt_line.receipt_id if receipt_line else None,
+            "direct_receipt_id": direct_line.receipt_id if direct_line else None,
+            "origin": "pedido_erp" if receipt_line else "guia_directa",
+            "guide": (receipt_line.receipt.document_number if receipt_line
+                      else direct_line.receipt.guide_number),
+            "order_id": order_item.order_id if order_item else None,
+            "school_id": order.school_id if order else None,
+            "school": (order.school_name_snapshot or (
+                order.school.name if order.school_id else "Pedido independiente"
+            )) if order else ("Varios colegios" if school_splits else "Sin colegio asignado"),
+            "school_allocations": [
+                {"school_id": row.school_id, "school": row.school.name, "quantity": row.quantity}
+                for row in school_splits
+            ],
             "available": entry.quantity_available,
             "net_available": net_available if net_available is not None else entry.quantity_available,
             "nonconforming": entry.quantity_quarantined,
             "extra_included": entry.quantity_extra,
-            "on_order": entry.quantity_available - entry.quantity_extra,
+            "on_order": entry.quantity_available - entry.quantity_extra
+            if receipt_line else None,
             "physical": entry.quantity_available + entry.quantity_quarantined,
             "unit_cost": str(entry.unit_cost_snapshot) if entry.unit_cost_snapshot is not None else None,
             "entry_value": str(entry.quantity_available * entry.unit_cost_snapshot) if entry.unit_cost_snapshot is not None else None,
-            "order_value_reference": str((entry.quantity_available - entry.quantity_extra) * entry.unit_cost_snapshot) if entry.unit_cost_snapshot is not None else None,
+            "order_value_reference": str((entry.quantity_available - entry.quantity_extra) * entry.unit_cost_snapshot) if receipt_line and entry.unit_cost_snapshot is not None else None,
             "extra_value_reference": str(entry.quantity_extra * entry.unit_cost_snapshot) if entry.unit_cost_snapshot is not None else None,
             "created_at": entry.created_at,
         }
@@ -124,8 +139,9 @@ class InventoryEntryViewSet(viewsets.ReadOnlyModelViewSet):
             .values("delta")[:1]
         )
         qs = self.get_queryset().filter(
-            receipt_line__order_item__order__school__isnull=False,
-        ).annotate(
+            Q(receipt_line__order_item__order__school__isnull=False)
+            | Q(direct_line__school_allocations__isnull=False),
+        ).distinct().annotate(
             net_available=F("quantity_available") + Coalesce(Subquery(balance_changes), Value(0)),
         ).filter(net_available__gt=0)
         if query:
@@ -133,7 +149,9 @@ class InventoryEntryViewSet(viewsets.ReadOnlyModelViewSet):
                 Q(product__name__icontains=query)
                 | Q(receipt_line__order_item__order__school__name__icontains=query)
                 | Q(receipt_line__receipt__document_number__icontains=query)
-            )
+                | Q(direct_line__receipt__guide_number__icontains=query)
+                | Q(direct_line__school_allocations__school__name__icontains=query)
+            ).distinct()
         qs = qs.order_by("product__name", "pk")
         page = self.paginate_queryset(qs)
         rows = [self._item(entry, entry.net_available) for entry in (
@@ -171,7 +189,9 @@ class InventoryEntryViewSet(viewsets.ReadOnlyModelViewSet):
             "stock_entry_id": move.source_entry_id,
             "product": move.source_entry.product.name,
             "school": move.school.name,
-            "guide": move.source_entry.receipt_line.receipt.document_number,
+            "guide": (move.source_entry.receipt_line.receipt.document_number
+                      if move.source_entry.receipt_line_id
+                      else move.source_entry.direct_line.receipt.guide_number),
             "quantity": -move.quantity_delta,
             "recipient_name": move.recipient_name,
             "recipient_role": move.recipient_role,
@@ -247,6 +267,96 @@ class InventoryEntryViewSet(viewsets.ReadOnlyModelViewSet):
             "note": "Saldo neto actual tras cortesías. Adicionales históricos incluidos; no representa deuda a editorial.",
         })
 
+    @action(detail=False, methods=["get"], url_path="consolidado")
+    def consolidated_stock(self, request):
+        """Reporte paginado de existencias globales por dimensión, sin movimientos."""
+        # get_queryset verifica permiso de inventario antes de cualquier lectura.
+        self.get_queryset()
+        raw_page = request.query_params.get("pagina", "1")
+        provider = request.query_params.get("editorial_id", "")
+        school = request.query_params.get("colegio_id", "")
+        if school and (not school.isdecimal() or int(school) < 1):
+            raise ValidationError({"colegio_id": "Selecciona un colegio válido."})
+        if not raw_page.isdecimal() or int(raw_page) < 1:
+            raise ValidationError({"pagina": "Selecciona una página válida."})
+        if provider and (not provider.isdecimal() or int(provider) < 1):
+            raise ValidationError({"editorial_id": "Selecciona una editorial válida."})
+        return Response(consultar_consolidado(
+            grupo=request.query_params.get("grupo", "editorial"),
+            query=request.query_params.get("buscar", "").strip(),
+            page=int(raw_page),
+            provider_id=int(provider) if provider else None,
+            school_id=int(school) if school else None,
+        ))
+
+    @action(detail=False, methods=["get"], url_path="avisos-recepcion")
+    def receiving_alerts(self, request):
+        """Actividad reciente, sin envíos ni cambios de inventario."""
+        self.get_queryset()
+        window = timezone.now() - timedelta(days=7)
+        recent = GoodsReceipt.objects.filter(
+            status=GoodsReceipt.Status.VALIDATED,
+            validated_at__gte=window,
+        ).select_related("provider", "validated_by").prefetch_related(
+            "lines__order_item__order",
+        ).order_by("-validated_at", "-pk")[:8]
+        rows = []
+        for item in recent:
+            observed = sum(line.quantity_observed for line in item.lines.all())
+            shortage = sum(
+                max(0, (line.quantity_documented or 0) - line.quantity_arrived)
+                for line in item.lines.all()
+            )
+            rows.append({
+                "id": item.pk, "editorial": item.provider.name,
+                "documento": item.document_number,
+                "fecha": item.validated_at,
+                "aceptadas": sum(
+                    line.quantity_accepted + line.quantity_extra
+                    for line in item.lines.all()
+                ),
+                "observadas": observed, "faltantes_guia": shortage,
+                "colegios": sorted({
+                    line.order_item.order.school_name_snapshot
+                    for line in item.lines.all()
+                    if line.order_item.order.school_name_snapshot
+                }),
+            })
+        pending = (
+            GoodsReceipt.objects.filter(status=GoodsReceipt.Status.SUBMITTED).count()
+            if usuario_tiene_permiso(request.user, "warehouse.validate_receiving")
+            else 0
+        )
+        return Response({"recientes": rows, "pendientes_aprobacion": pending})
+
+    @action(detail=False, methods=["get"], url_path="consolidado-filtros")
+    def consolidated_filters(self, request):
+        """Opciones completas basadas en ingresos reales, sin límite de paginación."""
+        self.get_queryset()
+        qs = StockEntry.objects.select_related(
+            "product__provider", "receipt_line__order_item__order__school",
+        )
+        providers, schools = {}, {}
+        for item in qs.iterator(chunk_size=1000):
+            editorial = item.product.provider
+            providers[editorial.pk] = {"id": editorial.pk, "name": editorial.name}
+            if item.receipt_line_id:
+                order = item.receipt_line.order_item.order
+                if order.school_id:
+                    schools[order.school_id] = {
+                        "id": order.school_id,
+                        "name": order.school_name_snapshot or order.school.name,
+                    }
+            elif item.direct_line_id:
+                for allocation in item.direct_line.school_allocations.select_related("school"):
+                    schools[allocation.school_id] = {
+                        "id": allocation.school_id, "name": allocation.school.name,
+                    }
+        return Response({
+            "editoriales": sorted(providers.values(), key=lambda v: (v["name"].casefold(), v["id"])),
+            "colegios": sorted(schools.values(), key=lambda v: (v["name"].casefold(), v["id"])),
+        })
+
     @action(detail=False, methods=["get"], url_path="resumen-por-editorial")
     def summary_by_editorial(self, request):
         """Valorización por editorial, basada en costos históricos y movimientos."""
@@ -292,6 +402,16 @@ class InventoryEntryViewSet(viewsets.ReadOnlyModelViewSet):
             value = (row["value_reference"] or Decimal("0")) + (
                 out.get("value_delta") or Decimal("0")
             )
+            unvalued = row["unvalued_units"] + (out.get("unvalued_delta") or 0)
+            # El mismo libro puede tener lotes con costos históricos distintos.
+            # No afirmar que hay un único costo si falta alguno.
+            average_cost = (
+                (value / Decimal(available)).quantize(
+                    Decimal("0.01"), rounding=ROUND_HALF_UP,
+                )
+                if available > 0 and unvalued == 0
+                else None
+            )
             result.append({
                 "product_id": row["product_id"],
                 "product": row["product__name"],
@@ -301,7 +421,8 @@ class InventoryEntryViewSet(viewsets.ReadOnlyModelViewSet):
                 "nonconforming": row["nonconforming"],
                 "extra_included": row["extra_included"],
                 "physical": available + row["nonconforming"],
-                "value_reference": str(value) if row["value_reference"] is not None else None,
-                "unvalued_units": row["unvalued_units"] + (out.get("unvalued_delta") or 0),
+                "value_reference": str(value) if unvalued == 0 else None,
+                "unit_cost_average_reference": str(average_cost) if average_cost is not None else None,
+                "unvalued_units": unvalued,
             })
         return Response(result)

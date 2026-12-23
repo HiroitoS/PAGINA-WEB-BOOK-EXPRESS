@@ -237,7 +237,7 @@ def create_commercial_projection_revision(
         .get(pk=opportunity.pk)
     )
 
-    if locked_opportunity.is_closed:
+    if locked_opportunity.is_closed and not locked_opportunity.adoption_revision_open:
         raise CommercialProjectionError(
             "No se puede proyectar una oportunidad cerrada."
         )

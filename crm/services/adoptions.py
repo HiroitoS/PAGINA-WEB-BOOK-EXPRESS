@@ -28,6 +28,47 @@ def _user_display_name(user):
     return full_name or user.get_username()
 
 
+def _validate_revision_retains_agreement(previous_adoption, quotation, quotation_items):
+    """Prevent a partial quotation from silently replacing an entire adoption.
+
+    A revision is a complete snapshot while purchasing and distribution use
+    one current adoption. Removing/reducing lines or changing the sale mode
+    requires a separately authorized change workflow, not a silent overwrite.
+    """
+    if previous_adoption is None:
+        raise AdoptionError("No existe una adopción vigente para ampliar.")
+
+    if quotation.sale_mode != previous_adoption.sale_mode:
+        raise AdoptionError(
+            "La nueva cotización cambia la modalidad de atención anterior. "
+            "Conserva la modalidad original; para modalidades distintas "
+            "se necesita un acuerdo logístico separado."
+        )
+
+    from collections import defaultdict
+
+    old_quantities = defaultdict(int)
+    for item in previous_adoption.items.all():
+        old_quantities[item.product_id] += item.quantity
+
+    new_quantities = defaultdict(int)
+    for item in quotation_items:
+        new_quantities[item.product_id] += item.quantity
+
+    missing = [
+        product_id for product_id, quantity in old_quantities.items()
+        if new_quantities[product_id] < quantity
+    ]
+    if missing:
+        raise AdoptionError(
+            "La cotización de ampliación no conserva todos los productos "
+            "y cantidades ya adoptados. Vuelve a Proyección, copia los "
+            "productos anteriores y agrega los nuevos antes de confirmar. "
+            "Para retirar o reducir libros se requiere una modificación "
+            "expresa del acuerdo."
+        )
+
+
 @transaction.atomic
 def confirm_adoption(
     *,
@@ -67,12 +108,20 @@ def confirm_adoption(
             "confirmar la adopción."
         )
 
-    if opportunity.is_closed:
+    is_revision = opportunity.adoption_revision_open
+
+    if opportunity.is_closed and not is_revision:
         raise AdoptionError(
             "La oportunidad ya se encuentra cerrada."
         )
 
-    if opportunity.stage.code != "cotizacion_enviada":
+    if (
+        opportunity.stage.code != "cotizacion_enviada"
+        and not (
+            is_revision
+            and opportunity.stage.category == PipelineStage.Category.WON
+        )
+    ):
         raise AdoptionError(
             "La oportunidad debe estar en Cotización enviada "
             "antes de confirmar la adopción."
@@ -103,13 +152,33 @@ def confirm_adoption(
             "La fecha de firma o aprobación no puede estar en el futuro."
         )
 
-    if Adoption.objects.filter(
-        opportunity=opportunity,
-        is_current=True,
-    ).exists():
+    previous_adoption = (
+        Adoption.objects.select_for_update()
+        .filter(opportunity=opportunity, is_current=True)
+        .first()
+    )
+    if previous_adoption is not None and not is_revision:
         raise AdoptionError(
             "La oportunidad ya tiene una adopción vigente."
         )
+
+    if is_revision:
+        from crm.services.adoption_revisions import (
+            ensure_adoption_revision_uncommitted,
+        )
+
+        ensure_adoption_revision_uncommitted(
+            opportunity, adoption=previous_adoption,
+        )
+        if (
+            opportunity.adoption_revision_started_at is None
+            or locked_quotation.created_at
+            < opportunity.adoption_revision_started_at
+            or locked_quotation.pk == previous_adoption.quotation_id
+        ):
+            raise AdoptionError(
+                "La ampliación requiere una nueva cotización aceptada."
+            )
 
     quotation_items = list(
         locked_quotation.items
@@ -120,6 +189,11 @@ def confirm_adoption(
     if not quotation_items:
         raise AdoptionError(
             "La cotización aceptada no contiene productos."
+        )
+
+    if is_revision:
+        _validate_revision_retains_agreement(
+            previous_adoption, locked_quotation, quotation_items,
         )
 
     won_stages = list(
@@ -176,6 +250,12 @@ def confirm_adoption(
         or authorized_contact.phone
         or ""
     )
+
+    if is_revision:
+        # El registro previo sigue intacto y consultable, pero deja de ser
+        # la versión vigente para respetar la restricción única.
+        previous_adoption.is_current = False
+        previous_adoption.save(update_fields=["is_current", "updated_at"])
 
     adoption = Adoption(
         opportunity=opportunity,
@@ -244,17 +324,23 @@ def confirm_adoption(
         adoption_item.full_clean()
         adoption_item.save()
 
-    transition_opportunity_stage(
-        opportunity=opportunity,
-        to_stage=won_stages[0],
-        changed_by=actor,
-        note=(
-            f"Adopción confirmada con cotización "
-            f"v{locked_quotation.version}. "
-            f"Directivo: {authorized_contact.full_name}."
-        ),
-        allow_won=True,
-    )
+    if is_revision:
+        opportunity.adoption_revision_open = False
+        opportunity.save(
+            update_fields=["adoption_revision_open", "updated_at"]
+        )
+    else:
+        transition_opportunity_stage(
+            opportunity=opportunity,
+            to_stage=won_stages[0],
+            changed_by=actor,
+            note=(
+                f"Adopción confirmada con cotización "
+                f"v{locked_quotation.version}. "
+                f"Directivo: {authorized_contact.full_name}."
+            ),
+            allow_won=True,
+        )
 
     record_history_event(
         school=opportunity.school,
