@@ -125,7 +125,7 @@ def output_dispatch(operation):
     transferred_by_event = {item["id"]: item for item in fair_store_transfers}
     fair_store_batches = []
     for event in DistributionOperationEvent.objects.filter(
-        operation=operation, action="fair_store_transfer_batch",
+        operation=operation, action="fair_store_batch",
     ).select_related("actor").order_by("created_at", "pk"):
         batch_lines = [
             transferred_by_event[event_id]
@@ -871,7 +871,7 @@ def trasladar_lotes_feria_a_tienda(
     }
     operation = _operation_locked(operation_id)
     existing = DistributionOperationEvent.objects.filter(
-        operation=operation, action="fair_store_transfer_batch",
+        operation=operation, action="fair_store_batch",
         current__key=str(idempotency_key),
     ).first()
     if existing:
@@ -893,7 +893,7 @@ def trasladar_lotes_feria_a_tienda(
 
     # Se graba únicamente si todos los movimientos fueron válidos.
     batch = DistributionOperationEvent.objects.create(
-        operation=operation, actor=actor, action="fair_store_transfer_batch",
+        operation=operation, actor=actor, action="fair_store_batch",
         current={
             "key": str(idempotency_key), "request": request,
             "event_ids": events,
